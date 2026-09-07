@@ -1,0 +1,11 @@
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.vscode/
+
+data/uploads/*
+!data/uploads/.gitkeep
+data/markdown/*
+!data/markdown/.gitkeep
+data/chroma/
