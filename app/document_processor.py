@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import hashlib
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from langchain_core.documents import Document
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_text_splitters import (
+    RecursiveCharacterTextSplitter,
+    MarkdownHeaderTextSplitter,
+)
 from markitdown import MarkItDown
-
-
-HEADING_PATTERN = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 
 
 @dataclass(frozen=True)
@@ -27,12 +26,14 @@ class MarkdownChunkConfig:
     chunk_overlap: int = 150
 
 
-@dataclass(frozen=True)
-class MarkdownSection:
-    """一个标题及其直属正文；标题路径单独保存为元数据。"""
-
-    content: str
-    heading_path: tuple[str, ...]
+HEADERS_TO_SPLIT_ON = [
+    ("#", "Header 1"),
+    ("##", "Header 2"),
+    ("###", "Header 3"),
+    ("####", "Header 4"),
+    ("#####", "Header 5"),
+    ("######", "Header 6"),
+]
 
 
 class DocumentProcessor:
@@ -45,6 +46,9 @@ class DocumentProcessor:
     ) -> None:
         self.markdown_directory = Path(markdown_directory)
         self.chunk_config = chunk_config or MarkdownChunkConfig()
+        self._markdown_splitter = MarkdownHeaderTextSplitter(
+            headers_to_split_on=HEADERS_TO_SPLIT_ON, strip_headers=False
+        )
         self._text_splitter = RecursiveCharacterTextSplitter(
             chunk_size=self.chunk_config.chunk_size,
             chunk_overlap=self.chunk_config.chunk_overlap,
@@ -69,7 +73,9 @@ class DocumentProcessor:
         result = self._converter.convert_local(str(path))
         markdown = result.markdown.strip()
         if not markdown:
-            raise ValueError("MarkItDown 未从该 PDF 提取出文本；它可能是扫描件或受保护文件。")
+            raise ValueError(
+                "MarkItDown 未从该 PDF 提取出文本；它可能是扫描件或受保护文件。"
+            )
         return markdown
 
     def save_markdown(self, source_path: str | Path, markdown: str) -> Path:
@@ -80,43 +86,53 @@ class DocumentProcessor:
         output_path.write_text(markdown, encoding="utf-8")
         return output_path
 
-    def split_markdown(self, markdown: str, source_path: str | Path) -> list[Document]:
-        """按标题层级切分 Markdown；超长章节才继续按自然文本边界切分。"""
+    def split_markdown(
+        self,
+        markdown: str,
+        source_path: str | Path,
+        use_markdown_headings: bool = False,
+    ) -> list[Document]:
+        """根据标题可信度选择结构切分或纯文本切分，再限制文本块长度。"""
         if not markdown.strip():
             raise ValueError("待切分的 Markdown 不能为空。")
 
+        # MarkItDown转换出来的.md文件中,标题不一定是合理的,此处显式决定是否依据标题#符号切分
+        if use_markdown_headings:
+            sections = self._markdown_splitter.split_text(markdown)
+            structure_mode = "markdown_headings"
+        else:
+            sections = [Document(page_content=markdown)]
+            structure_mode = "plain_text"
+        chunks = self._text_splitter.split_documents(sections)
+
         source = Path(source_path)
-        document_id = self._document_id(source)
-        documents: list[Document] = []
+        document_id = self._document_id(source=source)
 
-        for section in self._split_into_sections(markdown):
-            for text in self._text_splitter.split_text(section.content):
-                content = text.strip()
-                if not content:
-                    continue
+        if not chunks:
+            raise ValueError("MarkItDown 没有可用于检索的正文内容。")
 
-                # Chroma 的 metadata 值应为标量；标题路径使用字符串而不是 list。
-                heading_path = " > ".join(section.heading_path) or "文档前言"
-                documents.append(
-                    Document(
-                        page_content=content,
-                        metadata={
-                            "document_id": document_id,
-                            "source_file": source.name,
-                            "source_path": str(source.resolve()),
-                            "section_path": heading_path,
-                            "section_title": section.heading_path[-1] if section.heading_path else "文档前言",
-                            "content_type": "markdown",
-                        },
-                    )
-                )
+        for chunk_index, chunk in enumerate(chunks):
+            headings = [
+                str(chunk.metadata[metadata_key])
+                for _, metadata_key in HEADERS_TO_SPLIT_ON
+                if chunk.metadata.get(metadata_key)
+            ]
+            section_path = " > ".join(headings)
 
-        if not documents:
-            raise ValueError("Markdown 中没有可用于检索的正文内容。")
+            chunk.metadata.update(
+                {
+                    "document_id": document_id,
+                    "source_file": source.name,
+                    "source_path": str(source.resolve()),
+                    "section_path": section_path or "无标题正文",
+                    "section_title": headings[-1] if headings else "无标题正文",
+                    "content_type": "markdown",
+                    "chunk_index": chunk_index,
+                    "structure_mode": structure_mode,
+                }
+            )
 
-        for chunk_index, document in enumerate(documents):
-            document.metadata["chunk_index"] = chunk_index
-        return documents
+        return chunks
 
     @staticmethod
     def _validate_pdf(pdf_path: str | Path) -> Path:
@@ -132,36 +148,3 @@ class DocumentProcessor:
         """根据文件内容生成稳定 ID，后续用于删除旧索引与关联记忆。"""
         content_hash = hashlib.sha256(source.read_bytes()).hexdigest()[:16]
         return f"doc_{content_hash}"
-
-    @staticmethod
-    def _split_into_sections(markdown: str) -> list[MarkdownSection]:
-        """识别 ATX 标题（# 至 ######），并避免把代码块里的 # 误判为标题。"""
-        sections: list[MarkdownSection] = []
-        heading_stack: list[str] = []
-        content_lines: list[str] = []
-        inside_code_fence = False
-
-        def flush_section() -> None:
-            content = "\n".join(content_lines).strip()
-            if content:
-                sections.append(
-                    MarkdownSection(content=content, heading_path=tuple(heading_stack))
-                )
-            content_lines.clear()
-
-        for line in markdown.splitlines():
-            if line.strip().startswith(("```", "~~~")):
-                inside_code_fence = not inside_code_fence
-
-            match = None if inside_code_fence else HEADING_PATTERN.match(line)
-            if match:
-                flush_section()
-                level = len(match.group(1))
-                title = match.group(2).strip()
-                heading_stack = heading_stack[: level - 1]
-                heading_stack.append(title)
-            else:
-                content_lines.append(line)
-
-        flush_section()
-        return sections
