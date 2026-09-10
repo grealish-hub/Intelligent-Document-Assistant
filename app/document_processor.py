@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -76,7 +77,7 @@ class DocumentProcessor:
             raise ValueError(
                 "MarkItDown 未从该 PDF 提取出文本；它可能是扫描件或受保护文件。"
             )
-        return markdown
+        return unicodedata.normalize("NFKC", markdown)
 
     def save_markdown(self, source_path: str | Path, markdown: str) -> Path:
         """保存中间 Markdown 文件，便于人工检查转换质量和分块效果。"""

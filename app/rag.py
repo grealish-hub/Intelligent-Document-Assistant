@@ -53,6 +53,12 @@ class DocumentRAG:
         if len(ids) != len(set(ids)):
             raise ValueError("本次索引的文本块 ID 重复。")
 
+        # 删除旧的文本块，避免重复索引。
+        document_ids = {document.metadata["document_id"] for document in documents}
+
+        for document_id in document_ids:
+            self.vector_store.delete(where={"document_id": document_id})
+
         self.vector_store.add_documents(documents, ids=ids)
         return len(documents)
 

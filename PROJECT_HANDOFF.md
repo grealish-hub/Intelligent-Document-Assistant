@@ -1,6 +1,6 @@
 # 智能文档问答助手：学习与开发交接
 
-更新日期：2026-09-08
+更新日期：2026-09-10
 
 ## 1. 项目目标
 
@@ -71,143 +71,97 @@ LangChain 组件
 
 ### `app/models.py`
 
-已完成模型适配层：
-
-- `get_chat_model()`：使用 OpenRouter，当前模型为 `nvidia/nemotron-3-ultra-550b-a55b:free`。
-- `get_embeddings()`：使用 SiliconFlow 的 OpenAI 兼容接口，当前模型为 `BAAI/bge-m3`。
-- 从 `.env` 读取 API Key 和 Base URL。
-
-不要在交接文档或聊天中读取、复制 `.env` 的密钥。
+- `get_chat_model()` 已切换到 DeepSeek，当前模型为 `deepseek:deepseek-flash`，设置 `timeout=30`、`max_retries=0`。
+- 之前的 OpenRouter 免费模型调用出现长时间无响应且后台无记录；本机公开端点连通性正常，但当前不再继续追查。
+- `get_embeddings()` 仍使用 SiliconFlow OpenAI 兼容接口的 `BAAI/bge-m3`。
+- API Key 和 Base URL 均从 `.env` 读取。不要读取或展示 `.env` 密钥。
 
 ### `app/document_processor.py`
 
-文档处理层的基础版本已经完成：
-
-- `_validate_pdf()`：验证文件存在且扩展名为 PDF。
-- `convert_pdf_to_markdown()`：通过 `MarkItDown.convert_local()` 转换本地 PDF。
-- `save_markdown()`：将中间 Markdown 保存至 `data/markdown/`，便于人工检查。
-- `_document_id()`：根据 PDF 内容的 SHA-256 前 16 位生成稳定文档 ID。
-- `split_markdown()`：通过 `use_markdown_headings` 显式决定是否信任 Markdown 标题，然后用 `RecursiveCharacterTextSplitter` 控制文本块长度。
-- 文本块 metadata 已包含：`document_id`、`source_file`、`source_path`、`section_path`、`section_title`、`content_type`、`chunk_index`、`structure_mode`。
-
-当前默认：`use_markdown_headings=False`。`process_pdf()` 依赖这个默认值，尚未显式传参。
-
-一个待清理的小问题：`chunks` 为空时当前错误信息为“MarkItDown 没有可用于检索的正文内容”，更准确的写法是“Markdown 中没有可用于检索的正文内容”。
+- 已完成 PDF 验证、MarkItDown 转换、Markdown 保存、内容哈希文档 ID 和分块 metadata。
+- MarkItDown 结果增加了 `unicodedata.normalize("NFKC", markdown)`，能修复部分 PDF 兼容字符，但仍有少量异常字形。
+- 通过 `use_markdown_headings` 显式选择标题切分或纯文本降级；当前 PDF 使用默认 `False`。
+- 默认分块恢复为 `chunk_size=1000`、`chunk_overlap=150`。
+- 待清理小问题：空分块错误信息仍应从“MarkItDown 没有……”改为“Markdown 中没有……”。
 
 ### `app/rag.py`
 
-这是最初的基础示例，尚未与新的文档处理层对接：
+- 已移除 `PyPDFLoader` 和内部分块器，`DocumentRAG` 只接收 `DocumentProcessor` 产生的 `list[Document]`。
+- `index_documents()` 使用 `document_id + chunk_index` 生成稳定 Chroma ID。
+- 重新索引前先按 `document_id` 删除旧块，避免分块配置变更后留下多余块。
+- 已实现 `retrieve()`、`retrieve_with_scores()` 和 `as_retriever()`。
 
-- 仍使用 `PyPDFLoader` 直接读取 PDF。
-- 在内部创建 `RecursiveCharacterTextSplitter`。
-- 使用 Chroma 建库和检索。
-- 重复上传会产生重复索引。
+### MQE 原型
 
-下一阶段需要重构此文件，使它接收 `DocumentProcessor` 产生的 `list[Document]`，而不再自行读取和切分 PDF。
-
-### 辅助文件
-
-- `inspect_document.py`：检查 PDF 转换、Markdown 保存和前五个文本块。
-- `test_rag.py`：旧基础 RAG 的手工测试脚本，当前不作为下一步重点。
-- `requirements.txt`：已有 LangChain、Chroma、MarkItDown PDF extra、pypdf 和 python-dotenv 等依赖。
+- `app/query_expansion.py`：`MultiQueryExpander.expand()` 使用聊天模型生成固定数量的 JSON 查询，并校验类型、数量和重复项。
+- `app/multi_query_retriever.py`：已实现原始查询与扩展查询的检索、按 `(document_id, chunk_index)` 去重、保留最小 distance 和最终截断。
+- `RetrievalCandidate` dataclass 已加入，但尚未接入现有方法；RRF 尚未实现。
+- `test_query_expansion.py` 与 `test_multi_query_retriever.py` 已可手工验证查询扩展和 MQE 候选结果。
 
 ## 5. 已完成的实际验证
 
-已在项目虚拟环境中运行：
+- `Happy-LLM-0727.pdf` 可成功转换并保存为 `data/markdown/Happy-LLM-0727.md`。
+- 默认分块产生 301 个文本块，可写入并持久化到 Chroma。
+- 同一分块使用自身完整正文查询时，能找回自身：`chunk 36 -> chunk 36`，distance 约为 `0.0001`，说明索引和查询处于同一向量空间。
+- 分块从 301 临时改为 787 后再恢复 301，验证了按 `document_id` 删除并重建可清理旧分块。
+- DeepSeek 可在约 2.7 秒内完成 3 个 MQE 查询生成及多路检索。
 
-```powershell
-python inspect_document.py "data\uploads\Happy-LLM-0727.pdf"
-```
+## 6. 当前问题、实验结论与暂停决策
 
-最初因只安装了 MarkItDown 核心包、缺少 PDF extra 而失败；安装 `markitdown[pdf]` 后转换成功。生成文件：
+### 源 Markdown 结构不可信
 
-```text
-data/markdown/Happy-LLM-0727.md
-```
+- MarkItDown 未恢复 PDF 的真实视觉标题。
+- Python 注释行被输出为 `# `，若启用 `MarkdownHeaderTextSplitter` 会被误当一级标题。
+- 正文、代码、页面噪声与部分异常兼容字符混杂，造成单个文本块内含有多个主题。
+- 因此当前保持 `use_markdown_headings=False`，章节 metadata 降级为“无标题正文”。
 
-## 6. 已发现的关键问题与决策
+### 检索质量实验
 
-### MarkItDown 的 PDF 标题不可靠
+- 查询“多头注意力机制如何拟合不同的关系？”时，真正解释概念的 `chunk 36` 在 301 个候选中排名第 21，distance 约为 `1.2000`，而 Top 5 主要是无关代码。
+- 将分块临时改为 `350/75` 会产生 787 块，相关块的诊断排名没有改善，因此已恢复 `1000/150`。
+- MQE 能生成合理的 3 个扩展查询，但当前“按跨查询最小 distance 排序”的候选融合未将 `chunk 36` 提升到 Top 10。
 
-`Happy-LLM-0727.md` 没有正确恢复原 PDF 的视觉标题。一些 Python 代码注释被输出为行首 `# `，例如：
+### 暂停决策
 
-```markdown
-# 获取键向量的维度
-# 计算Q与K的内积并除以根号dk
-# Softmax
-```
+当前不继续针对这份 PDF 优化检索，也暂不实现 RRF、HyDE、reranker 或 PDF 增强清洗。将已实现的 `DocumentRAG.retrieve()` 视为可用基础接口，先完成整体闭环。
 
-如果直接使用 `MarkdownHeaderTextSplitter`，这些代码注释会被错误地当作一级标题，造成错误 metadata 和碎片化分块。
+项目整体完成后：
 
-因此决定：
-
-- 不通过“是否存在 `#`”自动判断标题是否可信。
-- 由调用方通过 `use_markdown_headings` 显式决定。
-- 当前 PDF 使用 `False`，以纯文本方式进入递归切分。
-- 对可信的原生 Markdown，未来可以传入 `True`。
-
-这意味着当前 PDF 可以正常切分和检索，但章节路径会回退为“无标题正文”。
-
-### PDF 增强处理尚未实现
-
-只讨论了思路，没有写代码：
-
-- 识别文字型、扫描型和复杂布局 PDF。
-- 根据字号、粗体、位置恢复标题。
-- 恢复代码围栏，避免代码注释被识别为标题。
-- 清理重复页眉页脚、乱码和重复字符。
-- 处理双栏阅读顺序、表格和 OCR。
-- 给转换结果做质量评估并选择降级方式。
-
-该部分可在基础问答闭环完成后实现，以免偏离 LangChain/LangGraph 学习重点。
+1. 优先换用标题结构可信的原生 Markdown，或更高质量的 PDF 转换/OCR 结果。
+2. 重新验证基础向量检索、分块和引用 metadata。
+3. 若仍需要，再接续 RRF、HyDE、reranker、代码/正文分离与 PDF 质量评估。
 
 ## 7. 当前学习进度
 
-目前处于“阶段一：文档处理”的末尾。
-
-已经理解并实践：
-
-- 为什么将模型初始化、文档处理和向量存储分层。
-- LangChain `Document` 的 `page_content` 与 `metadata`。
-- 标题切分和长度切分解决不同问题。
-- `split_documents()` 能继承上一阶段的 metadata。
-- 框架只能按语法工作，无法保证输入语义正确。
-- 为什么需要显式信任策略和安全降级。
-- 如何从 traceback 底部向上定位依赖错误。
-
-尚未进入 LangGraph。不要把当前项目描述为“已经实现 LangGraph 工作流”。
+- 阶段一文档处理基础版完成。
+- 阶段二向量索引与基础检索完成。
+- MQE 查询生成和候选合并原型已完成，质量优化暂停。
+- 尚未实现 HyDE，也尚未进入 LangGraph。
+- 已理解：分块 metadata、稳定 ID、删除重建、Top K、向量 distance、自检查询、多查询扩展、去重和跨查询分数可比性问题。
 
 ## 8. 下一步
 
-下一步是重构 `app/rag.py`，把文档处理与向量索引正式对接。建议继续按小步骤教学：
-
-1. 先定义 `DocumentRAG` 的职责、输入和输出。
-2. 删除 `rag.py` 中的 `PyPDFLoader` 和内部文本切分器。
-3. 实现 `index_documents(documents: list[Document]) -> int`。
-4. 使用 `document_id + chunk_index` 生成稳定的 Chroma ID。
-5. 处理同一文档重复上传，避免重复索引。
-6. 保留基础 `retrieve()`。
-7. 增加 `retrieve_with_scores()`，为引用展示、MQE 和 HyDE 的候选合并做准备。
-8. 用处理后的 Happy-LLM 文本块完成一次索引和检索验证。
-
-完成向量索引层后，再构建最小 LangGraph：
+下一个模块是最小 LangGraph 问答工作流，暂时基于基础 `DocumentRAG.retrieve()`：
 
 ```text
-retrieve 节点 → generate 节点
+START -> retrieve 节点 -> generate 节点 -> END
 ```
 
-之后逐步加入 MQE、HyDE 和记忆节点。
+继续按小步骤实现：
 
-## 9. 教学节奏
+1. 新建工作流模块，先定义 `RAGState` 的字段与边界。
+2. 实现 `retrieve` 节点：读取 `question`，调用基础检索，写入 `documents`。
+3. 实现长度受控的上下文构建。
+4. 实现 `generate` 节点：仅基于检索上下文回答，保存 `answer` 和引用信息。
+5. 用 `StateGraph` 连接节点并编译。
+6. 用手工构造的高质量 `Document` 做最小测试，避免当前 PDF 质量干扰工作流学习。
 
-继续任务时，不要直接给出完整重构结果。每个函数按以下顺序教学：
+LangGraph 闭环完成后，再按功能范围逐步实现记忆、学习支持和 Gradio。
 
-1. 这个函数解决什么问题。
-2. 输入和输出是什么。
-3. 为什么把它放在当前模块。
-4. 将功能拆成若干小步骤。
-5. 一次给出一小段代码，并逐行解释。
-6. 由学习者修改文件。
-7. 读取修改后的代码进行检查。
-8. 运行最小验证并解释结果。
+## 9. 教学与修改方式
 
+- 用户已授权 Codex 直接修改代码。
+- 每轮只实现一个可验证的小目标，不一次跨越多个模块。
+- 修改前说明当前函数/类解决的问题、输入输出、所属模块和设计理由。
+- 由 Codex 直接修改，然后读取实际文件、运行最小检查，再向用户解释关键代码。
+- 若实验否定了先前假设，要明确修正结论并记录。

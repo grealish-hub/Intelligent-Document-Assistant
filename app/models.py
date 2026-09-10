@@ -25,18 +25,24 @@ def get_chat_model() -> BaseChatModel:
         ValueError: 当必需的环境变量未设置时
         Exception: 当模型初始化失败时
     """
-    api_key = os.getenv("OPENROUTER_API_KEY")
-    base_url = os.getenv("OPENROUTER_BASE_URL")
+    # api_key = os.getenv("OPENROUTER_API_KEY")
+    # base_url = os.getenv("OPENROUTER_BASE_URL")
+
+    api_key = os.getenv("DEEPSEEK_API_KEY")
+    base_url = os.getenv("DEEPSEEK_BASE_URL")
 
     if not api_key or not base_url:
         raise ValueError("请在 .env 中配置 OPENROUTER_API_KEY 和 OPENROUTER_BASE_URL")
 
     try:
         chat_model = init_chat_model(
-            model="nvidia/nemotron-3-ultra-550b-a55b:free",
-            model_provider="openrouter",
+            # model="nvidia/nemotron-3-ultra-550b-a55b:free",
+            # model_provider="openrouter",
+            model="deepseek:deepseek-flash",
             api_key=api_key,
             base_url=base_url,
+            timeout=30,
+            max_retries=0,
         )
         return chat_model
 
