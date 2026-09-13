@@ -71,6 +71,8 @@ def get_embeddings() -> Embeddings:
             model="BAAI/bge-m3",  # 免费模型 ID: BAAI/bge-m3
             base_url=base_url,
             api_key=api_key,  # type: ignore
+            # 不让 OpenAI 客户端使用 tiktoken 做本地 token 长度检查和自动拆分，而是把已经由项目切分器处理好的块直接发送给 SiliconFlow
+            check_embedding_ctx_length=False,
         )
         return embedding_model
 

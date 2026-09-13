@@ -1,6 +1,6 @@
 # 智能文档问答助手：学习与开发交接
 
-更新日期：2026-09-11
+更新日期：2026-09-13
 
 ## 1. 项目目标
 
@@ -74,6 +74,7 @@ LangChain 组件
 - `get_chat_model()` 已切换到 DeepSeek，当前模型为 `deepseek:deepseek-flash`，设置 `timeout=30`、`max_retries=0`。
 - 之前的 OpenRouter 免费模型调用出现长时间无响应且后台无记录；本机公开端点连通性正常，但当前不再继续追查。
 - `get_embeddings()` 仍使用 SiliconFlow OpenAI 兼容接口的 `BAAI/bge-m3`。
+- 已为 `OpenAIEmbeddings` 设置 `check_embedding_ctx_length=False`：原生 Markdown 默认块大小为 1000 字符，可直接发送给 OpenAI 兼容服务，避免未知模型触发 tiktoken 分词表下载。
 - API Key 和 Base URL 均从 `.env` 读取。不要读取或展示 `.env` 密钥。
 
 ### `app/document_processor.py`
@@ -83,6 +84,8 @@ LangChain 组件
 - 通过 `use_markdown_headings` 显式选择标题切分或纯文本降级；当前 PDF 使用默认 `False`。
 - 默认分块恢复为 `chunk_size=1000`、`chunk_overlap=150`。
 - 待清理小问题：空分块错误信息仍应从“MarkItDown 没有……”改为“Markdown 中没有……”。
+- 已实现 `process_markdown_file()`：校验并以 UTF-8 直接读取本地 `.md` 文件，不经过 MarkItDown；原生 Markdown 默认按标题切分，调用方可显式降级为纯文本切分。
+- 原生 Markdown 分支复用 `split_markdown()`，因此生成的 `document_id`、来源、章节路径、块编号和结构模式 metadata 与现有索引接口一致；不对原生文件执行 PDF 转换专用的 NFKC 标准化。
 
 ### `app/rag.py`
 
@@ -90,6 +93,12 @@ LangChain 组件
 - `index_documents()` 使用 `document_id + chunk_index` 生成稳定 Chroma ID。
 - 重新索引前先按 `document_id` 删除旧块，避免分块配置变更后留下多余块。
 - 已实现 `retrieve()`、`retrieve_with_scores()` 和 `as_retriever()`。
+- 已通过离线替身验证：原生 Markdown 分支生成的文本块可直接传入 `index_documents()`，沿用按文档 ID 删除旧块和稳定块 ID 的现有逻辑，无需复制 Embedding 或 Chroma 分支。
+
+### `index_markdown.py`
+
+- 已新增真实验收用命令行入口：接收原生 Markdown 路径，调用 `process_markdown_file()`、`get_embeddings()` 和 `DocumentRAG.index_documents()`，并可选打印多个检索问题的 Top-K 章节、距离和正文预览。
+- 该脚本已完成代码编写，尚待用户在本地执行真实 Embedding、Chroma 写入和检索验证；Codex 不代为运行。
 
 ### MQE 原型
 
@@ -98,25 +107,66 @@ LangChain 组件
 - `RetrievalCandidate` dataclass 已加入，但尚未接入现有方法；RRF 尚未实现。
 - `test_query_expansion.py` 与 `test_multi_query_retriever.py` 已可手工验证查询扩展和 MQE 候选结果。
 
+### `app/memory.py`
+
+- 已定义不可变的 `EpisodeCitation` 和 `QuestionAnswerEpisode`，表示回答引用快照与一次完整问答事件。
+- 已实现 `MemoryStore`，集中管理 SQLite 路径、连接配置、事务和连接释放。
+- `initialize()` 会创建父目录和 `question_answer_episodes` 表，可重复调用而不清空已有数据。
+- `save_episode()` 会校验问题、回答、引用和带时区时间；引用序列化为中文可读 JSON，时间统一转换为 UTC ISO 8601 字符串，并使用参数化 SQL 写入。
+- `list_recent_episodes()` 会按 `created_at DESC, id DESC` 读取最近记录，将 JSON 和时间字段还原为不可变数据对象。
+- `with connection` 只负责事务提交或回滚，不负责关闭连接；当前所有读写路径均在 `finally` 中显式关闭连接，避免 Windows 文件句柄残留。
+- 已定义不可变的 `SemanticConcept`，保存概念名称、概念总结、用户理解和创建时间。
+- `initialize()` 还会创建独立的 `semantic_concepts` 表；`save_concept()` 与 `list_recent_concepts()` 使用参数化 SQL、UTC 时间标准化和按时间倒序读取，暂不接入 Chroma 或模型自动提炼。
+- 已定义不可变的 `DocumentPerception`，保存文档 ID、源文件、格式、大小、结构模式、表格数、图片数和创建时间。
+- `initialize()` 还会创建以 `document_id` 为主键的 `document_perceptions` 表；`save_document_perception()` 对相同文档执行覆盖更新，`get_document_perception()` 按文档 ID 读取当前感知结果，暂不接入文档处理工作流。
+
 ### `app/workflow.py`
 
-- 已定义 `RAGState`，当前字段包括 `question`、`documents`、`context`、`answer` 和 `citations`。
+- 已定义 `RAGState`，当前字段包括 `question`、`documents`、`context`、`answer`、`citations` 和可选的 `episode_id`。
 - 已定义结构化引用 `Citation`，保存来源文件、章节路径和文本块编号。
 - `build_context()` 会把检索文档转换为带 `[资料编号]` 的长度受控上下文，并保证引用顺序与资料编号一致。
 - `create_retrieve_node()` 使用工厂函数把 `DocumentRAG` 和 `k` 注入检索节点。
 - `create_generate_node()` 使用工厂函数把聊天模型和上下文长度注入生成节点；没有可用上下文时直接返回固定提示，不调用模型。
-- `build_rag_graph()` 已将工作流连接并编译为：
+- 已实现 `create_save_episode_node()`：把状态中的引用字典转换为 `EpisodeCitation`，组成 `QuestionAnswerEpisode`，写入 SQLite，并把生成的 `episode_id` 写回图状态。
+- 已实现 `create_save_working_memory_node()`：把状态中的问题、回答和引用快照组成 `WorkingMemoryTurn`，写入可选的会话工作记忆，不新增图状态字段。
+- `build_rag_graph()` 接受可选的 `memory_store`。不传时保持无记忆模式：
 
 ```text
 START -> retrieve -> generate -> END
 ```
 
-- 节点工厂的返回类型使用内部 `Protocol` 表达，解决普通 `Callable` 丢失 `state` 参数名后与新版 LangGraph `StateNode` 协议不兼容的静态类型提示。
+- 传入已初始化的 `MemoryStore` 时使用情景记忆模式：
+
+```text
+START -> retrieve -> generate -> save_episode -> END
+```
+
+- 传入 `WorkingMemory` 时，会在回答后写入本轮会话快照；同时传入两种记忆时顺序为：
+
+```text
+START -> retrieve -> generate -> save_episode -> save_working_memory -> END
+```
+
+- 三类节点工厂的返回类型均使用内部 `Protocol` 表达，解决普通 `Callable` 丢失 `state` 参数名后与新版 LangGraph `StateNode` 协议不兼容的静态类型提示。
 
 ### `test_workflow.py`
 
 - 使用手工构造的高质量 `Document`、`FakeDocumentRAG` 和 LangChain `FakeListChatModel` 完成离线工作流测试。
-- 测试不访问 Chroma、Embedding、DeepSeek 或当前 PDF，专门验证节点连线、参数传递、状态合并、上下文编号和引用生成。
+- 已同时验证无记忆模式和情景记忆模式；带记忆模式会在临时 SQLite 中回读记录，确认问题、回答、引用、时间和 `episode_id` 均正确。
+- 已验证工作记忆模式：工作记忆能接收图生成的问答快照，容量超限时仅淘汰最旧轮次；与 SQLite 情景记忆同时启用时两者均正确保存。
+- 测试不访问 Chroma、Embedding、DeepSeek 或当前 PDF，专门验证节点连线、参数传递、状态合并、上下文编号、引用生成和情景记忆落库。
+
+### `test_memory.py`
+
+- 在系统临时目录中验证 SQLite 建表、两次写入、自增 ID、按时间倒序、`limit`、多引用 JSON 往返转换和时区统一。
+- 测试结束时临时数据库可自动删除，说明读写连接均已释放。
+- 已验证语义记忆两次写入、自增 ID、倒序读取、UTC 时间还原以及空白概念名称校验。
+- 已验证感知记忆的首次写入、同文档覆盖更新、按文档 ID 读取、未找到时返回 `None` 和负数文件大小校验。
+
+### `test_document_processor.py`
+
+- 使用临时原生 Markdown 文件验证标题切分的章节路径、稳定文档 ID、纯文本降级、文件后缀和空内容校验。
+- 使用记录型向量库替身实际调用 `DocumentRAG.index_documents()`，验证生成块的 metadata 与删除旧块、稳定块 ID 的索引契约兼容；测试不创建真实向量或 Chroma 文件。
 
 ## 5. 已完成的实际验证
 
@@ -126,7 +176,13 @@ START -> retrieve -> generate -> END
 - 分块从 301 临时改为 787 后再恢复 301，验证了按 `document_id` 删除并重建可清理旧分块。
 - DeepSeek 可在约 2.7 秒内完成 3 个 MQE 查询生成及多路检索。
 - 最小 LangGraph 已使用假检索器和假聊天模型完整执行，最终状态能正确得到 `documents`、`context`、`answer` 和 `citations`。
-- `test_workflow.py` 的全部断言已通过，证明当前工作流编排不依赖真实检索质量和外部模型服务。
+- `test_memory.py` 已通过：两条问答记忆可写入并按时间倒序还原，引用和 UTC 时间往返正确。
+- `test_memory.py` 已通过：两条语义概念可写入并按时间倒序还原，空白概念名称会被拒绝。
+- `test_memory.py` 已通过：文档感知结果可写入、覆盖更新并读回，负数文件大小会被拒绝。
+- `test_workflow.py` 已通过：带记忆模式能完成 `generate -> save_episode -> SQLite`，无记忆模式不会产生 `episode_id`。
+- `test_workflow.py` 已通过：工作记忆可选写入节点能在回答后更新会话，且不影响无记忆和仅工作记忆模式。
+- `test_document_processor.py` 已通过：原生 Markdown 可直接按标题或纯文本切分，且生成块可被现有索引接口接受。
+- 以上测试均使用假依赖和临时数据库，证明当前工作流与情景记忆主链路不依赖真实检索质量和外部模型服务。
 
 ## 6. 当前问题、实验结论与暂停决策
 
@@ -145,7 +201,7 @@ START -> retrieve -> generate -> END
 
 ### 暂停决策
 
-当前不继续针对这份 PDF 优化检索，也暂不实现 RRF、HyDE、reranker 或 PDF 增强清洗。将已实现的 `DocumentRAG.retrieve()` 视为可用基础接口，先完成整体闭环。
+当前不继续针对这份 PDF 优化检索，也暂不实现 RRF、HyDE、reranker 或 PDF 增强清洗。将已实现的 `DocumentRAG.retrieve()` 视为可用基础接口，并优先扩充原生 Markdown 文件直入切分和索引的分支。
 
 项目整体完成后：
 
@@ -159,8 +215,14 @@ START -> retrieve -> generate -> END
 - 阶段二向量索引与基础检索完成。
 - MQE 查询生成和候选合并原型已完成，质量优化暂停。
 - 阶段三最小 LangGraph 问答工作流完成，已通过离线测试。
+- 阶段四的 SQLite 基础和问答类情景记忆主链路完成；上传文档、笔记等其他事件类型尚未加入。
+- 阶段四的基础工作记忆完成，已通过添加、读取、容量淘汰和清空的离线测试。
+- 阶段四的语义记忆结构化基础完成，已通过 SQLite 写入、读取、排序和必要字段校验。
+- 阶段四的感知记忆结构化基础完成，已通过 SQLite 写入、覆盖更新、读取和必要字段校验。
+- 阶段五已完成工作记忆的问答图写入整合；本轮仍未让历史记忆参与模型提示词。
+- 已完成原生 Markdown 分支的文件读取、切分和索引接口兼容性验证，并提供真实 Embedding 与检索的命令行入口；真实服务验证待用户执行。
 - HyDE、RRF、reranker 和 PDF 增强处理仍未实现，并按当前决策延期到整体闭环完成后的检索复测阶段。
-- 已理解：分块 metadata、稳定 ID、删除重建、Top K、向量 distance、自检查询、多查询扩展、去重、跨查询分数可比性、TypedDict 图状态、局部状态更新、节点工厂、闭包、Protocol、节点连线和图编译。
+- 已理解：分块 metadata、稳定 ID、删除重建、Top K、向量 distance、自检查询、多查询扩展、去重、跨查询分数可比性、TypedDict 图状态、局部状态更新、节点工厂、闭包、Protocol、节点连线、图编译、dataclass、SQLite 表结构、参数化 SQL、事务、连接释放、JSON 序列化和时区统一。
 
 ## 8. 后续功能模块路线图
 
@@ -168,17 +230,17 @@ START -> retrieve -> generate -> END
 
 ### 阶段四：多层次记忆
 
-#### 4.1 记忆数据结构与 SQLite 基础
+#### 4.1 记忆数据结构与 SQLite 基础（基础版已完成）
 
-- 新建记忆模块，先定义记忆记录的数据边界，再实现 SQLite 连接与建表。
+- 已建立问答情景记忆数据边界、SQLite 连接、建表、写入和最近记录读取。
 - SQLite 负责事件、笔记、统计和关系等结构化数据；需要语义检索的内容后续可再接入 Chroma。
 - 数据库路径、连接生命周期、时间格式和 JSON 字段序列化需要集中管理，避免散落在节点和界面代码中。
 
-#### 4.2 情景记忆
+#### 4.2 情景记忆（问答主链路已完成）
 
-- 保存上传文档、提出问题、生成回答和记录笔记等带时间的事件。
-- 第一条落地链路优先保存一次问答的 `question`、`answer`、`citations` 和创建时间。
-- 为工作流增加 `save_episode` 节点，初始结构计划为：
+- 已保存一次问答的 `question`、`answer`、`citations` 和创建时间，并把保存节点接入可选记忆工作流。
+- 上传文档、记录笔记等其他情景事件等对应模块出现后再扩展，当前不提前设计空接口。
+- 当前带记忆工作流为：
 
 ```text
 START -> retrieve -> generate -> save_episode -> END
@@ -186,22 +248,23 @@ START -> retrieve -> generate -> save_episode -> END
 
 #### 4.3 工作记忆
 
-- 管理当前会话、当前文档、最近问题和临时学习任务。
-- 当前 `RAGState` 已承担单次运行的工作状态；后续再扩展会话级字段，并根据实际需要接入 LangGraph checkpoint，不提前引入复杂持久化。
+- 已定义不可变的 `WorkingMemoryTurn`，用于保存会话内一轮问题、回答和引用快照。
+- 已实现内存中的 `WorkingMemory`，管理当前文档、临时学习任务和最近问答；容量满时自动淘汰最早轮次，不会影响 SQLite 情景记忆。
+- `RAGState` 仍承担单次图运行状态；工作记忆已作为可选节点在回答后写入，但尚未注入提示词，也不接入 LangGraph checkpoint。
 
 #### 4.4 语义记忆
 
-- 保存已经学习的概念、概念总结和用户自己的理解。
-- 先实现结构化增删查，再根据“是否需要按语义找回概念”的实际需求决定是否同步写入 Chroma。
+- 已实现 `SemanticConcept` 及概念的创建、最近记录读取；概念名称、总结、用户理解与创建时间独立于问答情景记忆保存。
+- 当前只完成结构化写入和读取；后续根据“是否需要按语义找回概念”的实际需求再决定是否同步写入 Chroma。
 
 #### 4.5 感知记忆
 
-- 保存文档格式、大小、结构模式、表格、图片以及处理质量等文档特征。
-- 这些信息用于展示文档状态、解释处理结果，并为后续选择转换或切分策略提供依据。
+- 已实现 `DocumentPerception`、写入和按文档 ID 读取；同一稳定文档 ID 的处理特征只保留最新结果。
+- 当前只完成结构化存储；后续再由应用服务调用，并决定是否据此选择转换或切分策略。
 
 ### 阶段五：记忆与问答工作流整合
 
-- 在问答图中加入必要的记忆读取和写入节点。
+- 情景记忆与工作记忆写入节点均已接入；后续继续加入必要的记忆读取和其他记忆写入节点。
 - 明确哪些记忆参与提示词，哪些只用于统计和历史记录，避免把所有历史无差别塞入模型上下文。
 - 为记忆失败设计清晰边界，避免一次持久化失败破坏已经生成的回答。
 
@@ -228,16 +291,18 @@ START -> retrieve -> generate -> save_episode -> END
 
 ## 9. 紧接着要做的下一小步
 
-下一个模块从情景记忆开始，但不一次完成数据库和图节点。下一轮只做：
+当前优先模块调整为“原生 Markdown 文件直入切分与索引”。计划按以下边界推进：
 
-1. 新建 `app/memory.py`。
-2. 定义一条情景记忆记录的数据结构和字段含义。
-3. 暂不连接 SQLite，也暂不修改 LangGraph，先验证数据边界是否合理。
+1. 已在 `DocumentProcessor` 增加 `.md` 文件校验和读取入口，直接读取 UTF-8 Markdown，不经过 MarkItDown。
+2. 已复用 `split_markdown()`；原生 Markdown 默认启用标题切分，也可显式选择纯文本降级，输出保持既有 `Document` metadata 规范。
+3. 已确认可复用 `DocumentRAG.index_documents()` 的现有 Chroma 与 Embedding 逻辑，不复制稳定 ID 或删除重建实现。
+4. 已新增离线测试，验证原生 Markdown 的标题路径、稳定文档 ID、纯文本降级和索引接口兼容性。
+5. 已提供 `index_markdown.py` 用于真实 Embedding 与检索验收；由用户执行并记录结果，再与现有 PDF 转换结果分开比较。暂不恢复 MQE、RRF、HyDE 或 reranker。
 
 ## 10. 教学与修改方式
 
 - 用户已授权 Codex 直接修改代码。
-- 每轮只实现一个可验证的小目标，不一次跨越多个模块。
+- 当前每轮实现量可约为最初小步骤的两倍，但仍只围绕一个可完整验证的主题，不一次跨越大量模块。
 - 修改前说明当前函数/类解决的问题、输入输出、所属模块和设计理由。
 - 由 Codex 直接修改，然后读取实际文件、运行最小检查，再向用户解释关键代码。
 - 若实验否定了先前假设，要明确修正结论并记录。

@@ -1,4 +1,4 @@
-"""将本地 PDF 转为 Markdown，并按 Markdown 结构切分为 LangChain Document。"""
+"""处理本地 PDF 或原生 Markdown，并切分为 LangChain Document。"""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ HEADERS_TO_SPLIT_ON = [
 
 
 class DocumentProcessor:
-    """文档处理层，只做转换和分块，不负责向量化或调用 LLM。"""
+    """文档处理层，只做转换、读取和分块，不负责向量化或调用 LLM。"""
 
     def __init__(
         self,
@@ -67,6 +67,39 @@ class DocumentProcessor:
         chunks = self.split_markdown(markdown, source_path=path)
         return markdown_path, chunks
 
+    def process_markdown_file(
+        self,
+        markdown_path: str | Path,
+        use_markdown_headings: bool = True,
+    ) -> list[Document]:
+        """直接读取原生 Markdown 文件并返回可被向量化的结构化文本块。
+
+        原生 Markdown 默认假定标题结构可信，因此默认按标题切分；调用方仍可
+        显式传入 `False`，使用与 PDF 转换结果相同的纯文本降级策略。
+
+        Args:
+            markdown_path: 本地 UTF-8 Markdown 文件路径。
+            use_markdown_headings: 是否根据 Markdown 标题构建章节路径。
+
+        Returns:
+            list[Document]: 已包含稳定文档 ID、来源和章节 metadata 的文本块。
+
+        Raises:
+            FileNotFoundError: 文件不存在时抛出。
+            ValueError: 文件不是 `.md` 文件，或文件内容为空时抛出。
+            UnicodeDecodeError: 文件不是有效 UTF-8 文本时抛出。
+        """
+        path = self._validate_markdown(markdown_path)
+        markdown = path.read_text(encoding="utf-8")
+        if not markdown.strip():
+            raise ValueError("Markdown 文件中没有可用于切分的正文内容。")
+
+        return self.split_markdown(
+            markdown,
+            source_path=path,
+            use_markdown_headings=use_markdown_headings,
+        )
+
     def convert_pdf_to_markdown(self, pdf_path: str | Path) -> str:
         """仅转换本地 PDF，得到 MarkItDown 生成的 Markdown 文本。"""
         path = self._validate_pdf(pdf_path)
@@ -77,6 +110,7 @@ class DocumentProcessor:
             raise ValueError(
                 "MarkItDown 未从该 PDF 提取出文本；它可能是扫描件或受保护文件。"
             )
+        # 归一化 Unicode 字符，NFKC模式,消除因 PDF 字体嵌入或编码差异导致的"同一字符不同编码"问题
         return unicodedata.normalize("NFKC", markdown)
 
     def save_markdown(self, source_path: str | Path, markdown: str) -> Path:
@@ -122,13 +156,13 @@ class DocumentProcessor:
 
             chunk.metadata.update(
                 {
-                    "document_id": document_id,
+                    "document_id": document_id, # 所属文档的唯一标识,基于文档内的容哈希生成
                     "source_file": source.name,
                     "source_path": str(source.resolve()),
                     "section_path": section_path or "无标题正文",
                     "section_title": headings[-1] if headings else "无标题正文",
                     "content_type": "markdown",
-                    "chunk_index": chunk_index,
+                    "chunk_index": chunk_index, # 文本块的索引
                     "structure_mode": structure_mode,
                 }
             )
@@ -142,6 +176,16 @@ class DocumentProcessor:
             raise FileNotFoundError(f"找不到 PDF 文件：{path}")
         if path.suffix.lower() != ".pdf":
             raise ValueError(f"仅支持 PDF 文件，当前文件为：{path.name}")
+        return path
+
+    @staticmethod
+    def _validate_markdown(markdown_path: str | Path) -> Path:
+        """确认输入是存在的 Markdown 文件。"""
+        path = Path(markdown_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"找不到 Markdown 文件：{path}")
+        if path.suffix.lower() != ".md":
+            raise ValueError(f"仅支持 Markdown 文件，当前文件为：{path.name}")
         return path
 
     @staticmethod

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import NotRequired, Protocol, TypedDict
 
 from langchain_core.documents import Document
@@ -10,6 +11,13 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
+from app.memory import (
+    EpisodeCitation,
+    MemoryStore,
+    QuestionAnswerEpisode,
+    WorkingMemory,
+    WorkingMemoryTurn,
+)
 from app.rag import DocumentRAG
 
 
@@ -29,6 +37,7 @@ class RAGState(TypedDict):
     context: NotRequired[str]
     answer: NotRequired[str]
     citations: NotRequired[list[Citation]]
+    episode_id: NotRequired[int]
 
 
 class _RetrieveNode(Protocol):
@@ -39,6 +48,18 @@ class _RetrieveNode(Protocol):
 
 class _GenerateNode(Protocol):
     """生成节点需要满足的调用接口。"""
+
+    def __call__(self, state: RAGState) -> dict[str, object]: ...
+
+
+class _SaveEpisodeNode(Protocol):
+    """情景记忆保存节点需要满足的调用接口。"""
+
+    def __call__(self, state: RAGState) -> dict[str, int]: ...
+
+
+class _SaveWorkingMemoryNode(Protocol):
+    """工作记忆保存节点需要满足的调用接口。"""
 
     def __call__(self, state: RAGState) -> dict[str, object]: ...
 
@@ -213,19 +234,114 @@ def create_generate_node(
     return generate_node
 
 
+def create_save_episode_node(memory_store: MemoryStore) -> _SaveEpisodeNode:
+    """创建一个把问答结果保存为情景记忆的节点。
+
+    Args:
+        memory_store: 已初始化的情景记忆存储服务。
+
+    Returns:
+        _SaveEpisodeNode: LangGraph 可调用的记忆保存节点；节点返回
+        SQLite 生成的 `episode_id` 局部状态。
+
+    Raises:
+        ValueError: 工作流状态缺少问题、回答或有效引用字段时抛出。
+        sqlite3.Error: `MemoryStore` 无法保存情景记忆时向上抛出。
+    """
+
+    def save_episode_node(state: RAGState) -> dict[str, int]:
+        question = state.get("question", "").strip()
+        if not question:
+            raise ValueError("工作流状态中的 question 不能为空。")
+
+        answer = state.get("answer", "").strip()
+        if not answer:
+            raise ValueError("保存情景记忆前，工作流状态中必须包含 answer。")
+
+        citations = _get_episode_citations(state)
+        episode = QuestionAnswerEpisode(
+            question=question,
+            answer=answer,
+            citations=citations,
+            created_at=datetime.now(timezone.utc),
+        )
+        episode_id = memory_store.save_episode(episode)
+        return {"episode_id": episode_id}
+
+    return save_episode_node
+
+
+# 情景记忆和工作记忆都需要把工作流中的 Citation 转为记忆层的 EpisodeCitation。因此新增该私有函数,保证一致性
+def _get_episode_citations(state: RAGState) -> tuple[EpisodeCitation, ...]:
+    """将图状态中的展示引用转换为记忆模块使用的不可变引用快照。"""
+    return tuple(
+        EpisodeCitation(
+            source_file=citation["source_file"],
+            section_path=citation["section_path"],
+            chunk_index=citation["chunk_index"],
+        )
+        for citation in state.get("citations", [])
+    )
+
+
+def create_save_working_memory_node(
+    working_memory: WorkingMemory,
+) -> _SaveWorkingMemoryNode:
+    """创建一个把问答结果加入当前会话工作记忆的节点。
+
+    Args:
+        working_memory: 当前会话使用的内存工作记忆。
+
+    Returns:
+        _SaveWorkingMemoryNode: LangGraph 可调用的保存节点；工作记忆对象
+            会原地更新，因此节点不新增图状态字段。
+
+    Raises:
+        ValueError: 工作流状态缺少问题或回答时抛出。
+    """
+
+    def save_working_memory_node(state: RAGState) -> dict[str, object]:
+        question = state.get("question", "").strip()
+        if not question:
+            raise ValueError("工作流状态中的 question 不能为空。")
+
+        answer = state.get("answer", "").strip()
+        if not answer:
+            raise ValueError("保存工作记忆前，工作流状态中必须包含 answer。")
+
+        working_memory.add_turn(
+            WorkingMemoryTurn(
+                question=question,
+                answer=answer,
+                citations=_get_episode_citations(state),
+            )
+        )
+
+        # 节点返回 {}，因为工作记忆属于图外注入的会话对象，已经原地更新；
+        # 本轮不需要在 RAGState 中增加工作记忆字段，也避免把整个会话历史反复放进每次图状态。
+        return {}
+
+
+    return save_working_memory_node
+
+
 def build_rag_graph(
     rag: DocumentRAG,
     chat_model: BaseChatModel,
     retrieve_k: int = 5,
     max_context_characters: int = 6000,
+    memory_store: MemoryStore | None = None,
+    working_memory: WorkingMemory | None = None,
 ) -> CompiledStateGraph:
-    """构建并编译最小文档问答工作流。
+    """构建并编译可选保存情景记忆和工作记忆的文档问答工作流。
 
     Args:
         rag: 为检索节点提供基础向量检索能力的文档 RAG 服务。
         chat_model: 为生成节点提供回答能力的聊天模型。
         retrieve_k: 检索节点每次返回的文本块数量。
         max_context_characters: 生成节点可发送给模型的最大上下文字符数。
+        memory_store: 可选的情景记忆存储服务；传入时在回答后保存记忆。
+        working_memory: 可选的当前会话工作记忆；传入时在回答后保存本轮快照。
 
     Returns:
         CompiledStateGraph: 可通过 `invoke()` 执行的 LangGraph 工作流。
@@ -248,6 +364,25 @@ def build_rag_graph(
 
     graph_builder.add_edge(START, "retrieve")
     graph_builder.add_edge("retrieve", "generate")
-    graph_builder.add_edge("generate", END)
+
+    # 使用last_node 来记录最后一个节点，方便后续添加条件分支
+    last_node = "generate"
+    if memory_store is not None:
+        graph_builder.add_node(
+            "save_episode",
+            create_save_episode_node(memory_store),
+        )
+        graph_builder.add_edge(last_node, "save_episode")
+        last_node = "save_episode"
+
+    if working_memory is not None:
+        graph_builder.add_node(
+            "save_working_memory",
+            create_save_working_memory_node(working_memory),
+        )
+        graph_builder.add_edge(last_node, "save_working_memory")
+        last_node = "save_working_memory"
+
+    graph_builder.add_edge(last_node, END)
 
     return graph_builder.compile()
