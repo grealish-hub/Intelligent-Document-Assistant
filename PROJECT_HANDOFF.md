@@ -98,7 +98,7 @@ LangChain 组件
 ### `index_markdown.py`
 
 - 已新增真实验收用命令行入口：接收原生 Markdown 路径，调用 `process_markdown_file()`、`get_embeddings()` 和 `DocumentRAG.index_documents()`，并可选打印多个检索问题的 Top-K 章节、距离和正文预览。
-- 该脚本已完成代码编写，尚待用户在本地执行真实 Embedding、Chroma 写入和检索验证；Codex 不代为运行。
+- 用户已使用 `阿里二面准备.md` 完成真实验证：标题切分得到 36 块，真实 Embedding 写入成功；HashMap、数据库索引、TCP 握手三个跨章节问题的 Top 1 均命中预期章节。
 
 ### MQE 原型
 
@@ -129,6 +129,8 @@ LangChain 组件
 - `create_generate_node()` 使用工厂函数把聊天模型和上下文长度注入生成节点；没有可用上下文时直接返回固定提示，不调用模型。
 - 已实现 `create_save_episode_node()`：把状态中的引用字典转换为 `EpisodeCitation`，组成 `QuestionAnswerEpisode`，写入 SQLite，并把生成的 `episode_id` 写回图状态。
 - 已实现 `create_save_working_memory_node()`：把状态中的问题、回答和引用快照组成 `WorkingMemoryTurn`，写入可选的会话工作记忆，不新增图状态字段。
+- 已实现 `build_working_memory_context()`：优先保留最近问答轮次、以旧到新的顺序格式化，并受轮数与字符数双重上限控制。
+- `create_generate_node()` 和 `build_rag_graph()` 现可选接收工作记忆读取配置；有历史时在本轮资料之前追加辅助对话上下文，并在提示词中明确历史不能作为事实依据。
 - `build_rag_graph()` 接受可选的 `memory_store`。不传时保持无记忆模式：
 
 ```text
@@ -154,6 +156,7 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 - 使用手工构造的高质量 `Document`、`FakeDocumentRAG` 和 LangChain `FakeListChatModel` 完成离线工作流测试。
 - 已同时验证无记忆模式和情景记忆模式；带记忆模式会在临时 SQLite 中回读记录，确认问题、回答、引用、时间和 `episode_id` 均正确。
 - 已验证工作记忆模式：工作记忆能接收图生成的问答快照，容量超限时仅淘汰最旧轮次；与 SQLite 情景记忆同时启用时两者均正确保存。
+- 已验证工作记忆读取侧：历史顺序和字符上限正确，生成消息同时包含历史与本轮资料，未传入记忆时提示词保持原样。
 - 测试不访问 Chroma、Embedding、DeepSeek 或当前 PDF，专门验证节点连线、参数传递、状态合并、上下文编号、引用生成和情景记忆落库。
 
 ### `test_memory.py`
@@ -181,6 +184,7 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 - `test_memory.py` 已通过：文档感知结果可写入、覆盖更新并读回，负数文件大小会被拒绝。
 - `test_workflow.py` 已通过：带记忆模式能完成 `generate -> save_episode -> SQLite`，无记忆模式不会产生 `episode_id`。
 - `test_workflow.py` 已通过：工作记忆可选写入节点能在回答后更新会话，且不影响无记忆和仅工作记忆模式。
+- `test_workflow.py` 已通过：生成节点能读取有限工作记忆辅助连续提问，且仍以本轮检索资料作为事实依据。
 - `test_document_processor.py` 已通过：原生 Markdown 可直接按标题或纯文本切分，且生成块可被现有索引接口接受。
 - 以上测试均使用假依赖和临时数据库，证明当前工作流与情景记忆主链路不依赖真实检索质量和外部模型服务。
 
@@ -219,8 +223,8 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 - 阶段四的基础工作记忆完成，已通过添加、读取、容量淘汰和清空的离线测试。
 - 阶段四的语义记忆结构化基础完成，已通过 SQLite 写入、读取、排序和必要字段校验。
 - 阶段四的感知记忆结构化基础完成，已通过 SQLite 写入、覆盖更新、读取和必要字段校验。
-- 阶段五已完成工作记忆的问答图写入整合；本轮仍未让历史记忆参与模型提示词。
-- 已完成原生 Markdown 分支的文件读取、切分和索引接口兼容性验证，并提供真实 Embedding 与检索的命令行入口；真实服务验证待用户执行。
+- 阶段五已完成工作记忆的写入与提示词读取整合，并已由用户执行离线测试验证。
+- 已完成原生 Markdown 分支的文件读取、切分和索引接口兼容性验证；用户已完成真实 Embedding、Chroma 写入和检索验收，确认基础检索链路正常。
 - HyDE、RRF、reranker 和 PDF 增强处理仍未实现，并按当前决策延期到整体闭环完成后的检索复测阶段。
 - 已理解：分块 metadata、稳定 ID、删除重建、Top K、向量 distance、自检查询、多查询扩展、去重、跨查询分数可比性、TypedDict 图状态、局部状态更新、节点工厂、闭包、Protocol、节点连线、图编译、dataclass、SQLite 表结构、参数化 SQL、事务、连接释放、JSON 序列化和时区统一。
 
@@ -250,7 +254,7 @@ START -> retrieve -> generate -> save_episode -> END
 
 - 已定义不可变的 `WorkingMemoryTurn`，用于保存会话内一轮问题、回答和引用快照。
 - 已实现内存中的 `WorkingMemory`，管理当前文档、临时学习任务和最近问答；容量满时自动淘汰最早轮次，不会影响 SQLite 情景记忆。
-- `RAGState` 仍承担单次图运行状态；工作记忆已作为可选节点在回答后写入，但尚未注入提示词，也不接入 LangGraph checkpoint。
+- `RAGState` 仍承担单次图运行状态；工作记忆已在回答后写入，并在下一轮生成前作为长度受控的辅助上下文读取；仍不接入 LangGraph checkpoint。
 
 #### 4.4 语义记忆
 
@@ -264,7 +268,7 @@ START -> retrieve -> generate -> save_episode -> END
 
 ### 阶段五：记忆与问答工作流整合
 
-- 情景记忆与工作记忆写入节点均已接入；后续继续加入必要的记忆读取和其他记忆写入节点。
+- 情景记忆写入节点、工作记忆写入节点和工作记忆提示词读取均已接入；后续继续加入其他必要的记忆读取和写入节点。
 - 明确哪些记忆参与提示词，哪些只用于统计和历史记录，避免把所有历史无差别塞入模型上下文。
 - 为记忆失败设计清晰边界，避免一次持久化失败破坏已经生成的回答。
 
@@ -291,13 +295,13 @@ START -> retrieve -> generate -> save_episode -> END
 
 ## 9. 紧接着要做的下一小步
 
-当前优先模块调整为“原生 Markdown 文件直入切分与索引”。计划按以下边界推进：
+下一小步是“学习笔记的结构化基础”。围绕“记录用户主动沉淀的学习内容”完成一个闭环：
 
-1. 已在 `DocumentProcessor` 增加 `.md` 文件校验和读取入口，直接读取 UTF-8 Markdown，不经过 MarkItDown。
-2. 已复用 `split_markdown()`；原生 Markdown 默认启用标题切分，也可显式选择纯文本降级，输出保持既有 `Document` metadata 规范。
-3. 已确认可复用 `DocumentRAG.index_documents()` 的现有 Chroma 与 Embedding 逻辑，不复制稳定 ID 或删除重建实现。
-4. 已新增离线测试，验证原生 Markdown 的标题路径、稳定文档 ID、纯文本降级和索引接口兼容性。
-5. 已提供 `index_markdown.py` 用于真实 Embedding 与检索验收；由用户执行并记录结果，再与现有 PDF 转换结果分开比较。暂不恢复 MQE、RRF、HyDE 或 reranker。
+1. 定义学习笔记的数据结构：笔记正文、可选文档 ID 关联和创建时间。
+2. 在 SQLite 中创建独立笔记表，实现新增笔记和按时间读取；支持按文档 ID 过滤。
+3. 新增离线测试，验证写入、时间倒序、文档过滤、可选关联和必要字段校验。
+4. 本轮不自动从问答中生成笔记，不调用模型摘要，也不把笔记注入提示词。
+5. 通过后再利用笔记、问答和概念实现学习进度统计与个性化建议。
 
 ## 10. 教学与修改方式
 

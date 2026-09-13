@@ -4,13 +4,19 @@ from __future__ import annotations
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import MagicMock
 
 from langchain_core.documents import Document
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
+from langchain_core.messages import AIMessage, HumanMessage
 
-from app.memory import MemoryStore, WorkingMemory
+from app.memory import MemoryStore, WorkingMemory, WorkingMemoryTurn
 from app.rag import DocumentRAG
-from app.workflow import build_rag_graph
+from app.workflow import (
+    build_rag_graph,
+    build_working_memory_context,
+    create_generate_node,
+)
 
 
 class FakeDocumentRAG(DocumentRAG):
@@ -139,11 +145,82 @@ def main() -> None:
     assert "episode_id" not in working_only_result
     assert working_only_memory.list_recent_turns()[0].question == question
 
+    test_working_memory_prompt(documents)
+
     print("工作流离线测试通过。")
     print(f"问题：{result['question']}")
     print(f"回答：{result['answer']}")
     print(f"引用：{result['citations']}")
     print(f"情景记忆 ID：{result['episode_id']}")
+
+
+def test_working_memory_prompt(documents: list[Document]) -> None:
+    """验证生成节点仅在有历史时追加受限的会话上下文。"""
+    working_memory = WorkingMemory()
+    first_turn = WorkingMemoryTurn(
+        question="HashMap 链表为什么要转红黑树？",
+        answer="链表过长时查找会退化，红黑树可降低查找复杂度。",
+        citations=(),
+    )
+    second_turn = WorkingMemoryTurn(
+        question="树化阈值是多少？",
+        answer="阈值是 8。",
+        citations=(),
+    )
+    working_memory.add_turn(first_turn)
+    working_memory.add_turn(second_turn)
+
+    history_context = build_working_memory_context(
+        working_memory,
+        max_turns=2,
+        max_characters=200,
+    )
+    assert history_context.index(first_turn.question) < history_context.index(
+        second_turn.question
+    )
+    assert len(history_context) <= 200
+
+    recording_model = MagicMock()
+    recording_model.invoke.return_value = AIMessage(content="阈值是 8。[资料1]")
+    generate_with_memory = create_generate_node(
+        recording_model,
+        max_context_characters=1000,
+        working_memory=working_memory,
+        memory_max_turns=2,
+        memory_max_characters=200,
+    )
+    generate_with_memory(
+        {
+            "question": "那这个阈值是多少？",
+            "documents": documents[:1],
+        }
+    )
+    messages = recording_model.invoke.call_args.args[0]
+    human_message = next(
+        message for message in messages if isinstance(message, HumanMessage)
+    )
+    assert first_turn.question in human_message.content
+    assert second_turn.answer in human_message.content
+    assert "可用资料：" in human_message.content
+
+    recording_model.reset_mock()
+    recording_model.invoke.return_value = AIMessage(content="阈值是 8。[资料1]")
+    generate_without_memory = create_generate_node(
+        recording_model,
+        max_context_characters=1000,
+    )
+    generate_without_memory(
+        {
+            "question": "那这个阈值是多少？",
+            "documents": documents[:1],
+        }
+    )
+    messages = recording_model.invoke.call_args.args[0]
+    human_message = next(
+        message for message in messages if isinstance(message, HumanMessage)
+    )
+    assert "近期对话：" not in human_message.content
+    assert human_message.content.startswith("问题：那这个阈值是多少？\n\n可用资料：")
 
 
 if __name__ == "__main__":

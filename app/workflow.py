@@ -138,6 +138,62 @@ def build_context(
     return "".join(context_parts), citations
 
 
+def build_working_memory_context(
+    working_memory: WorkingMemory,
+    max_turns: int = 3,
+    max_characters: int = 1500,
+) -> str:
+    """将最近会话轮次格式化为长度受控的辅助上下文。
+
+    选择时优先保留最新轮次，展示时再恢复为旧到新的自然对话顺序。
+    历史内容仅用于理解省略指代和学习目标，不能替代本轮检索资料。
+
+    Args:
+        working_memory: 当前会话的内存工作记忆。
+        max_turns: 最多使用的最近问答轮次数量。
+        max_characters: 格式化结果允许使用的最大字符数，包含标题与分隔符。
+
+    Returns:
+        str: 有可用历史时返回以“近期对话：”开头的文本，否则返回空字符串。
+
+    Raises:
+        ValueError: 轮数或字符上限不是正整数时抛出。
+    """
+    if type(max_turns) is not int or max_turns < 1:
+        raise ValueError("max_turns 必须是正整数。")
+    if type(max_characters) is not int or max_characters < 1:
+        raise ValueError("max_characters 必须是正整数。")
+
+    header = "近期对话：\n"
+    remaining_characters = max_characters - len(header)
+    if remaining_characters < 1:
+        return ""
+
+    selected_turns: list[str] = []
+    
+    # 优先保留最新轮次，展示时再恢复为旧到新的自然对话顺序。
+    for turn in working_memory.list_recent_turns(limit=max_turns):
+        turn_text = f"用户：{turn.question}\n助手：{turn.answer}" # 仅添加用户提问和模型回答,当前轮必须重新检索本轮资料
+        separator_length = 2 if selected_turns else 0
+        available_length = remaining_characters - separator_length
+        if available_length < 1:
+            break
+
+        included_text = turn_text[:available_length].rstrip()
+        if not included_text:
+            break
+
+        selected_turns.append(included_text)
+        remaining_characters -= separator_length + len(included_text)
+        if len(included_text) < len(turn_text): # 如果 included_text 比 turn_text 短，说明 turn_text 被截断了
+            break
+
+    if not selected_turns:
+        return ""
+
+    return header + "\n\n".join(reversed(selected_turns))
+
+
 def create_retrieve_node(
     rag: DocumentRAG,
     k: int = 5,
@@ -172,22 +228,32 @@ def create_retrieve_node(
 def create_generate_node(
     chat_model: BaseChatModel,
     max_context_characters: int = 6000,
+    working_memory: WorkingMemory | None = None,
+    memory_max_turns: int = 3,
+    memory_max_characters: int = 1500,
 ) -> _GenerateNode:
     """创建一个仅根据检索资料生成回答的节点。
 
     Args:
         chat_model: 用于根据问题和检索上下文生成回答的聊天模型。
         max_context_characters: 发送给聊天模型的最大上下文字符数。
+        working_memory: 可选的当前会话工作记忆；有历史时用于辅助理解问题。
+        memory_max_turns: 最多写入提示词的最近问答轮次数量。
+        memory_max_characters: 工作记忆提示词上下文的最大字符数。
 
     Returns:
         _GenerateNode: LangGraph 可调用的生成节点；节点返回 `context`、
             `answer` 和 `citations` 局部状态。
 
     Raises:
-        ValueError: 上下文上限无效、问题为空，或模型未返回有效文本时抛出。
+        ValueError: 上下文或工作记忆上限无效、问题为空，或模型未返回有效文本时抛出。
     """
     if max_context_characters < 1:
         raise ValueError("max_context_characters 必须大于 0。")
+    if type(memory_max_turns) is not int or memory_max_turns < 1:
+        raise ValueError("memory_max_turns 必须是正整数。")
+    if type(memory_max_characters) is not int or memory_max_characters < 1:
+        raise ValueError("memory_max_characters 必须是正整数。")
 
     def generate_node(state: RAGState) -> dict[str, object]:
         question = state.get("question", "").strip()
@@ -207,18 +273,38 @@ def create_generate_node(
                 "citations": [],
             }
 
+        working_memory_context = ""
+
+        """如果在构图阶段就把历史转换成字符串，图创建后它会变成过期快照，后续新问答无法被读取。
+        因此必须在每次 generate_node() 实际执行时调用 build_working_memory_context()"""
+        
+        if working_memory is not None:
+            working_memory_context = build_working_memory_context(
+                working_memory,
+                max_turns=memory_max_turns,
+                max_characters=memory_max_characters,
+            )
+
+        system_content = (
+            "你是一名文档问答助手。只能根据用户提供的资料回答，"
+            "不得编造资料中没有的事实。如果资料不足，应明确说明。"
+            "在对应结论后使用 [资料编号] 标注依据。"
+        )
+        human_content = f"问题：{question}\n\n可用资料：\n{context}"
+        if working_memory_context:
+            system_content += (
+                "近期对话只用于理解用户问题中的指代和学习目标，"
+                "不能作为事实依据；若它与本轮资料不一致，以本轮资料为准。"
+            )
+            human_content = (
+                f"问题：{question}\n\n{working_memory_context}\n\n"
+                f"可用资料：\n{context}"
+            )
+
         response = chat_model.invoke(
             [
-                SystemMessage(
-                    content=(
-                        "你是一名文档问答助手。只能根据用户提供的资料回答，"
-                        "不得编造资料中没有的事实。如果资料不足，应明确说明。"
-                        "在对应结论后使用 [资料编号] 标注依据。"
-                    )
-                ),
-                HumanMessage(
-                    content=f"问题：{question}\n\n可用资料：\n{context}"
-                ),
+                SystemMessage(content=system_content),
+                HumanMessage(content=human_content),
             ]
         )
 
@@ -332,6 +418,8 @@ def build_rag_graph(
     max_context_characters: int = 6000,
     memory_store: MemoryStore | None = None,
     working_memory: WorkingMemory | None = None,
+    memory_max_turns: int = 3,
+    memory_max_characters: int = 1500,
 ) -> CompiledStateGraph:
     """构建并编译可选保存情景记忆和工作记忆的文档问答工作流。
 
@@ -342,6 +430,8 @@ def build_rag_graph(
         max_context_characters: 生成节点可发送给模型的最大上下文字符数。
         memory_store: 可选的情景记忆存储服务；传入时在回答后保存记忆。
         working_memory: 可选的当前会话工作记忆；传入时在回答后保存本轮快照。
+        memory_max_turns: 生成回答时最多读取的最近会话轮次数量。
+        memory_max_characters: 生成回答时工作记忆上下文的最大字符数。
 
     Returns:
         CompiledStateGraph: 可通过 `invoke()` 执行的 LangGraph 工作流。
@@ -359,6 +449,9 @@ def build_rag_graph(
         create_generate_node(
             chat_model,
             max_context_characters=max_context_characters,
+            working_memory=working_memory,
+            memory_max_turns=memory_max_turns,
+            memory_max_characters=memory_max_characters,
         ),
     )
 
