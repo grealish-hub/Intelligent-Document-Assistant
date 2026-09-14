@@ -187,6 +187,38 @@ class DocumentPerception:
     created_at: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class LearningNote:
+    """用户主动记录的一条学习笔记。
+
+    Attributes:
+        content: 笔记正文，由用户输入；当前不由模型自动生成。
+        document_id: 可选的稳定文档标识。为空时表示不关联特定文档的通用笔记。
+        created_at: 笔记创建时间；持久化时转换为 UTC ISO 8601 字符串。
+    """
+
+    content: str
+    document_id: str | None
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class LearningProgress:
+    """从已持久化学习记录汇总出的只读进度快照。
+
+    Attributes:
+        document_count: 已保存感知记忆的稳定文档数量。
+        question_count: 已保存的问答情景记忆数量。
+        note_count: 已保存的学习笔记数量，不受是否关联文档影响。
+        concept_count: 已保存的语义概念数量。
+    """
+
+    document_count: int
+    question_count: int
+    note_count: int
+    concept_count: int
+
+
 class MemoryStore:
     """使用 SQLite 保存结构化记忆数据。"""
 
@@ -257,6 +289,16 @@ class MemoryStore:
                         structure_mode TEXT NOT NULL,
                         table_count INTEGER NOT NULL,
                         image_count INTEGER NOT NULL,
+                        created_at TEXT NOT NULL
+                    )
+                    """)
+
+                # 学习笔记。document_id 可为空，使通用笔记和文档关联笔记共用一张表。
+                connection.execute("""
+                    CREATE TABLE IF NOT EXISTS learning_notes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        content TEXT NOT NULL,
+                        document_id TEXT,
                         created_at TEXT NOT NULL
                     )
                     """)
@@ -620,4 +662,146 @@ class MemoryStore:
             table_count=row["table_count"],
             image_count=row["image_count"],
             created_at=datetime.fromisoformat(row["created_at"]),
+        )
+
+    def save_note(self, note: LearningNote) -> int:
+        """保存一条学习笔记并返回数据库编号。
+
+        Args:
+            note: 需要持久化的用户学习笔记。
+
+        Returns:
+            int: SQLite 为该记录生成的自增主键。
+
+        Raises:
+            ValueError: 笔记内容、文档 ID 或创建时间无效时抛出。
+            sqlite3.Error: 无法写入数据库时抛出。
+        """
+        if not isinstance(note.content, str) or not note.content.strip():
+            raise ValueError("学习笔记中的 content 不能为空。")
+        if note.document_id is not None and (
+            not isinstance(note.document_id, str) or not note.document_id.strip()
+        ):
+            raise ValueError("学习笔记中的 document_id 必须是非空字符串或 None。")
+        if note.created_at.tzinfo is None or note.created_at.utcoffset() is None:
+            raise ValueError("学习笔记中的 created_at 必须包含时区。")
+
+        note_id: int | None = None
+        connection = self._connect()
+        try:
+            with connection:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO learning_notes (content, document_id, created_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    (
+                        note.content,
+                        note.document_id,
+                        note.created_at.astimezone(timezone.utc).isoformat(),
+                    ),
+                )
+                note_id = cursor.lastrowid
+        finally:
+            connection.close()
+
+        if note_id is None:
+            raise sqlite3.DatabaseError("SQLite 没有返回学习笔记的主键。")
+
+        return note_id
+
+    def list_recent_notes(
+        self,
+        limit: int = 20,
+        document_id: str | None = None,
+    ) -> list[LearningNote]:
+        """按创建时间从新到旧读取学习笔记，可选地限定到一份文档。
+
+        Args:
+            limit: 最多返回的笔记数量。
+            document_id: 需要筛选的稳定文档标识；省略时读取所有笔记。
+
+        Returns:
+            list[LearningNote]: 已从数据库字段还原的学习笔记。
+
+        Raises:
+            ValueError: `limit` 或 `document_id` 无效时抛出。
+            sqlite3.Error: 无法读取数据库时抛出。
+        """
+        if type(limit) is not int or limit < 1:
+            raise ValueError("limit 必须是正整数。")
+        if document_id is not None and (
+            not isinstance(document_id, str) or not document_id.strip()
+        ):
+            raise ValueError("document_id 必须是非空字符串或 None。")
+
+        connection = self._connect()
+        try:
+            if document_id is None:
+                rows = connection.execute(
+                    """
+                    SELECT content, document_id, created_at
+                    FROM learning_notes
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """
+                    SELECT content, document_id, created_at
+                    FROM learning_notes
+                    WHERE document_id = ?
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (document_id, limit),
+                ).fetchall()
+        finally:
+            connection.close()
+
+        return [
+            LearningNote(
+                content=row["content"],
+                document_id=row["document_id"],
+                created_at=datetime.fromisoformat(row["created_at"]),
+            )
+            for row in rows
+        ]
+
+    def get_learning_progress(self) -> LearningProgress:
+        """汇总当前数据库中的基础学习进度。
+
+        文档数量来自 ``document_perceptions``，因此只统计已保存文档
+        感知结果的稳定文档；本方法不推断学习时长或掌握程度。
+
+        Returns:
+            LearningProgress: 四类已持久化记录的当前数量快照。
+
+        Raises:
+            sqlite3.Error: 无法读取数据库时抛出。
+        """
+        connection = self._connect()
+        try:
+            document_count = connection.execute(
+                "SELECT COUNT(*) FROM document_perceptions"
+            ).fetchone()[0]
+            question_count = connection.execute(
+                "SELECT COUNT(*) FROM question_answer_episodes"
+            ).fetchone()[0]
+            note_count = connection.execute(
+                "SELECT COUNT(*) FROM learning_notes"
+            ).fetchone()[0]
+            concept_count = connection.execute(
+                "SELECT COUNT(*) FROM semantic_concepts"
+            ).fetchone()[0]
+        finally:
+            connection.close()
+
+        return LearningProgress(
+            document_count=document_count,
+            question_count=question_count,
+            note_count=note_count,
+            concept_count=concept_count,
         )

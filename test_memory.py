@@ -9,6 +9,8 @@ from tempfile import TemporaryDirectory
 from app.memory import (
     DocumentPerception,
     EpisodeCitation,
+    LearningNote,
+    LearningProgress,
     MemoryStore,
     QuestionAnswerEpisode,
     SemanticConcept,
@@ -83,6 +85,8 @@ def main() -> None:
     test_working_memory()
     test_semantic_memory()
     test_document_perception()
+    test_learning_notes()
+    test_learning_progress()
 
 
 def test_working_memory() -> None:
@@ -227,6 +231,114 @@ def test_document_perception() -> None:
             raise AssertionError("负数文件大小应被拒绝。")
 
     print("感知记忆 SQLite 读写测试通过。")
+
+
+def test_learning_notes() -> None:
+    """验证笔记写入、可选文档关联、筛选、排序和必要字段校验。"""
+    first_note = LearningNote(
+        content="HashMap 的树化阈值需要结合容量条件一起记忆。",
+        document_id="doc_java_interview",
+        created_at=datetime(2026, 9, 13, 9, 0, tzinfo=timezone.utc),
+    )
+    general_note = LearningNote(
+        content="复习时先用自己的话解释，再回到原文核对。",
+        document_id=None,
+        created_at=datetime(2026, 9, 13, 10, 0, tzinfo=timezone.utc),
+    )
+    second_document_note = LearningNote(
+        content="数据库索引需要从查询速度和写入成本两面理解。",
+        document_id="doc_java_interview",
+        created_at=datetime(2026, 9, 13, 11, 0, tzinfo=timezone.utc),
+    )
+
+    with TemporaryDirectory() as temporary_directory:
+        store = MemoryStore(Path(temporary_directory) / "memory.db")
+        store.initialize()
+
+        assert store.save_note(first_note) == 1
+        assert store.save_note(general_note) == 2
+        assert store.save_note(second_document_note) == 3
+
+        assert store.list_recent_notes(limit=2) == [
+            second_document_note,
+            general_note,
+        ]
+        assert store.list_recent_notes(document_id="doc_java_interview") == [
+            second_document_note,
+            first_note,
+        ]
+        assert store.list_recent_notes(document_id="doc_missing") == []
+
+        invalid_note = LearningNote(
+            content=" ",
+            document_id=None,
+            created_at=datetime.now(timezone.utc),
+        )
+        try:
+            store.save_note(invalid_note)
+        except ValueError as error:
+            assert str(error) == "学习笔记中的 content 不能为空。"
+        else:
+            raise AssertionError("空白笔记内容应被拒绝。")
+
+    print("学习笔记 SQLite 读写测试通过。")
+
+
+def test_learning_progress() -> None:
+    """验证空数据库和混合学习记录的只读进度统计。"""
+    citation = EpisodeCitation(
+        source_file="java.md",
+        section_path="数据结构",
+        chunk_index=1,
+    )
+    episode = QuestionAnswerEpisode(
+        question="HashMap 为什么需要树化？",
+        answer="为降低长链表情况下的查找复杂度。",
+        citations=(citation,),
+        created_at=datetime(2026, 9, 13, 9, 0, tzinfo=timezone.utc),
+    )
+    concept = SemanticConcept(
+        name="红黑树",
+        summary="一种保持近似平衡的二叉搜索树。",
+        user_understanding="它用于避免哈希冲突链过长时查询退化。",
+        created_at=datetime(2026, 9, 13, 9, 10, tzinfo=timezone.utc),
+    )
+    perception = DocumentPerception(
+        document_id="doc_java_interview",
+        source_file="阿里二面准备.md",
+        file_format="markdown",
+        file_size_bytes=1024,
+        structure_mode="markdown_headings",
+        table_count=0,
+        image_count=0,
+        created_at=datetime(2026, 9, 13, 9, 20, tzinfo=timezone.utc),
+    )
+    document_note = LearningNote(
+        content="树化阈值还要结合数组容量条件理解。",
+        document_id="doc_java_interview",
+        created_at=datetime(2026, 9, 13, 9, 30, tzinfo=timezone.utc),
+    )
+    general_note = LearningNote(
+        content="复习完一个概念后，用自己的话复述它。",
+        document_id=None,
+        created_at=datetime(2026, 9, 13, 9, 40, tzinfo=timezone.utc),
+    )
+
+    with TemporaryDirectory() as temporary_directory:
+        store = MemoryStore(Path(temporary_directory) / "memory.db")
+        store.initialize()
+
+        assert store.get_learning_progress() == LearningProgress(0, 0, 0, 0)
+
+        store.save_episode(episode)
+        store.save_concept(concept)
+        store.save_document_perception(perception)
+        store.save_note(document_note)
+        store.save_note(general_note)
+
+        assert store.get_learning_progress() == LearningProgress(1, 1, 2, 1)
+
+    print("学习进度统计测试通过。")
 
 
 if __name__ == "__main__":

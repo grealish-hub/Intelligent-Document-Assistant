@@ -1,6 +1,6 @@
 # 智能文档问答助手：学习与开发交接
 
-更新日期：2026-09-13
+更新日期：2026-09-14
 
 ## 1. 项目目标
 
@@ -99,13 +99,14 @@ LangChain 组件
 
 - 已新增真实验收用命令行入口：接收原生 Markdown 路径，调用 `process_markdown_file()`、`get_embeddings()` 和 `DocumentRAG.index_documents()`，并可选打印多个检索问题的 Top-K 章节、距离和正文预览。
 - 用户已使用 `阿里二面准备.md` 完成真实验证：标题切分得到 36 块，真实 Embedding 写入成功；HashMap、数据库索引、TCP 握手三个跨章节问题的 Top 1 均命中预期章节。
+- 索引成功后会调用 `LearningService.record_document_perception()` 写入 SQLite 感知记忆，默认数据库为 `data/memory/learning.db`，可用 `--memory-db` 覆盖。成功时打印文档感知与学习进度；感知写入失败仅输出警告，不把已完成的 Chroma 索引误报为失败。用户已用原生 Markdown、真实 Embedding、Chroma 与 SQLite 完成端到端验证。
 
 ### MQE 原型
 
 - `app/query_expansion.py`：`MultiQueryExpander.expand()` 使用聊天模型生成固定数量的 JSON 查询，并校验类型、数量和重复项。
 - `app/multi_query_retriever.py`：已实现原始查询与扩展查询的检索、按 `(document_id, chunk_index)` 去重、保留最小 distance 和最终截断。
 - `RetrievalCandidate` dataclass 已加入，但尚未接入现有方法；RRF 尚未实现。
-- `test_query_expansion.py` 与 `test_multi_query_retriever.py` 已可手工验证查询扩展和 MQE 候选结果。
+- 曾使用独立手工脚本验证查询扩展和 MQE 候选结果；由于该优化路线已暂停，脚本已清理，历史实验结论保留在本文档。
 
 ### `app/memory.py`
 
@@ -119,6 +120,26 @@ LangChain 组件
 - `initialize()` 还会创建独立的 `semantic_concepts` 表；`save_concept()` 与 `list_recent_concepts()` 使用参数化 SQL、UTC 时间标准化和按时间倒序读取，暂不接入 Chroma 或模型自动提炼。
 - 已定义不可变的 `DocumentPerception`，保存文档 ID、源文件、格式、大小、结构模式、表格数、图片数和创建时间。
 - `initialize()` 还会创建以 `document_id` 为主键的 `document_perceptions` 表；`save_document_perception()` 对相同文档执行覆盖更新，`get_document_perception()` 按文档 ID 读取当前感知结果，暂不接入文档处理工作流。
+- 已新增不可变的 `LearningNote`，保存用户主动输入的笔记正文、可选关联文档 ID 和创建时间。
+- `initialize()` 会创建独立的 `learning_notes` 表；`save_note()` 写入笔记，`list_recent_notes()` 可按时间倒序读取全部笔记，或按指定文档 ID 筛选。用户已执行离线测试验证。
+- 已新增不可变的 `LearningProgress`，汇总已保存感知文档、问答情景、学习笔记和语义概念的数量；`get_learning_progress()` 使用独立聚合查询生成只读快照。用户确认继续下一项，按约定视为已完成离线验证。
+
+### `app/learning_support.py`
+
+- 已新增不可变的 `LearningSuggestion`，使用标题、产生原因和可执行下一步表达建议。
+- `build_learning_suggestions()` 是不访问数据库和模型的纯函数：根据 `LearningProgress` 识别文档、问答、笔记、概念四个学习环节中尚未形成记录的部分；基础闭环完整时建议复习。当前代码待用户执行离线测试验证。
+- 已新增 `write_learning_report()`：接收进度快照，生成包含格式版本、UTC 生成时间、统计数量和建议的 UTF-8 JSON 文件。报告版本已升级为 2，可受限导出最近笔记、问答情景和概念记录；每类记录由 `record_limit` 再次截断。当前代码待用户执行离线测试验证。
+
+### `app/learning_service.py`
+
+- 已新增 `LearningService` 作为学习支持应用服务：组合 `MemoryStore`、建议规则和报告导出，提供初始化、记录笔记、读取最近笔记、进度、建议与导出报告的统一入口。
+- 服务不保存独立状态，也不包含检索、模型或界面逻辑；报告导出会先以相同 `record_limit` 读取三类最近记录，再交由报告函数进行二次截断。当前代码待用户执行离线测试验证。
+- 已新增 `record_document_perception()`：从同一份已处理文本块的 metadata 提取稳定文档 ID、原始来源和结构模式，从指定 Markdown 文件统计表格分隔行与图片标记，再写入感知记忆。它会拒绝混合文档块，当前代码待用户执行离线测试验证。
+- 已新增 `record_concept()` 与 `list_recent_concepts()`：由用户主动记录概念名称、客观总结和个人理解，复用语义记忆的现有 SQLite 校验与排序能力。用户已执行离线测试验证。
+
+### `learning.py`
+
+- 已新增学习支持命令行入口，统一使用 `LearningService`，提供 `add-note`、`add-concept`、`progress` 与 `report` 四个子命令；默认连接 `data/memory/learning.db`，可用 `--memory-db` 覆盖。当前代码待用户执行真实命令验证。
 
 ### `app/workflow.py`
 
@@ -151,6 +172,13 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 
 - 三类节点工厂的返回类型均使用内部 `Protocol` 表达，解决普通 `Callable` 丢失 `state` 参数名后与新版 LangGraph `StateNode` 协议不兼容的静态类型提示。
 
+### `app/question_service.py`
+
+- 已新增 `QuestionAnswerService` 作为问答应用服务：在构造时复用现有 `build_rag_graph()` 编译一次图，对外只提供 `ask()` 和 `clear_session()`。
+- `ask()` 校验并规范化问题文本，执行完整检索问答流程，再将内部图状态收敛为不可变的 `QuestionAnswerResult`（问题、答案、引用、可选情景记忆 ID）；调用方不需要接触图中的 `documents` 与 `context` 中间字段。
+- 服务通过依赖注入接收已配置的 RAG、聊天模型和可选两类记忆，不读取环境变量、不重复实现检索、提示词或记忆规则；传入 `MemoryStore` 时调用方仍需先显式 `initialize()`。
+- `clear_session()` 仅清空当前实例持有的工作记忆，不删除 SQLite 中的情景记忆，供未来界面的“新对话”动作使用。当前代码待用户执行离线测试验证。
+
 ### `test_workflow.py`
 
 - 使用手工构造的高质量 `Document`、`FakeDocumentRAG` 和 LangChain `FakeListChatModel` 完成离线工作流测试。
@@ -158,6 +186,7 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 - 已验证工作记忆模式：工作记忆能接收图生成的问答快照，容量超限时仅淘汰最旧轮次；与 SQLite 情景记忆同时启用时两者均正确保存。
 - 已验证工作记忆读取侧：历史顺序和字符上限正确，生成消息同时包含历史与本轮资料，未传入记忆时提示词保持原样。
 - 测试不访问 Chroma、Embedding、DeepSeek 或当前 PDF，专门验证节点连线、参数传递、状态合并、上下文编号、引用生成和情景记忆落库。
+- 已追加问答应用服务测试：覆盖问题规范化、稳定结果对象、情景记忆 ID、会话工作记忆清空与空白问题校验；待用户执行。
 
 ### `test_memory.py`
 
@@ -165,6 +194,13 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 - 测试结束时临时数据库可自动删除，说明读写连接均已释放。
 - 已验证语义记忆两次写入、自增 ID、倒序读取、UTC 时间还原以及空白概念名称校验。
 - 已验证感知记忆的首次写入、同文档覆盖更新、按文档 ID 读取、未找到时返回 `None` 和负数文件大小校验。
+- 已验证学习笔记的关联文档与通用笔记、时间倒序、文档筛选、空结果和空白正文校验。
+- 已验证学习进度统计在空数据库和四类记录混合写入后的准确计数。
+- 已新增 `test_learning_support.py`，覆盖空记录、仅有文档、缺笔记与概念、学习闭环完整以及输入类型校验；待用户执行。
+- 报告导出测试追加在 `test_learning_support.py` 中，覆盖自动创建父目录、固定 UTC 时间、JSON 结构、中文文本和每类最近记录的截断；待用户执行。
+- 学习支持应用服务测试追加在 `test_learning_support.py` 中，覆盖笔记记录与读取、进度、建议、报告导出及其跨模块组合；待用户执行。
+- 文档感知服务测试追加在 `test_learning_support.py` 中，覆盖处理块 metadata、原始文件属性、表格与图片标记统计、SQLite 回读和文档进度计数；待用户执行。
+- 已验证语义概念服务的两条概念写入、最近排序、概念进度计数和报告中受限的最近概念。
 
 ### `test_document_processor.py`
 
@@ -187,6 +223,13 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 - `test_workflow.py` 已通过：生成节点能读取有限工作记忆辅助连续提问，且仍以本轮检索资料作为事实依据。
 - `test_document_processor.py` 已通过：原生 Markdown 可直接按标题或纯文本切分，且生成块可被现有索引接口接受。
 - 以上测试均使用假依赖和临时数据库，证明当前工作流与情景记忆主链路不依赖真实检索质量和外部模型服务。
+
+### 已清理的一次性实验脚本
+
+- 已删除 `test_model.py`：只执行一次真实模型连通性调用，不能作为稳定离线回归测试。
+- 已删除 `test_rag.py`：绑定质量不佳的 PDF 和特定诊断文本，已由原生 Markdown 验收入口取代。
+- 已删除 `test_query_expansion.py` 与 `test_multi_query_retriever.py`：对应当前明确暂停的 MQE 优化路线；恢复该路线时再按当时的高质量输入重建验证。
+- 继续保留 `test_document_processor.py`、`test_memory.py`、`test_workflow.py` 和 `test_learning_support.py`，它们覆盖仍在演进的核心功能且不依赖外部模型。
 
 ## 6. 当前问题、实验结论与暂停决策
 
@@ -224,6 +267,15 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 - 阶段四的语义记忆结构化基础完成，已通过 SQLite 写入、读取、排序和必要字段校验。
 - 阶段四的感知记忆结构化基础完成，已通过 SQLite 写入、覆盖更新、读取和必要字段校验。
 - 阶段五已完成工作记忆的写入与提示词读取整合，并已由用户执行离线测试验证。
+- 阶段六的学习笔记结构化基础完成，已由用户执行离线测试验证。
+- 阶段六的学习进度统计基础已完成；用户确认继续下一项，按约定视为已完成离线测试验证。
+- 已完成基础学习建议代码，等待用户运行离线测试确认。
+- 已完成学习报告 JSON 最小导出代码，等待用户运行离线测试确认。
+- 已完成学习支持应用服务代码，等待用户运行离线测试确认。
+- 已完成文档感知记忆的应用服务写入代码；用户确认端到端索引命令已成功执行。
+- 已完成原生 Markdown 索引入口到文档感知记忆的接入，并已由用户用真实命令验证。
+- 已完成语义概念的应用服务入口代码，并由用户执行离线测试验证。
+- 已完成学习支持命令行入口代码，等待用户执行真实命令确认。
 - 已完成原生 Markdown 分支的文件读取、切分和索引接口兼容性验证；用户已完成真实 Embedding、Chroma 写入和检索验收，确认基础检索链路正常。
 - HyDE、RRF、reranker 和 PDF 增强处理仍未实现，并按当前决策延期到整体闭环完成后的检索复测阶段。
 - 已理解：分块 metadata、稳定 ID、删除重建、Top K、向量 distance、自检查询、多查询扩展、去重、跨查询分数可比性、TypedDict 图状态、局部状态更新、节点工厂、闭包、Protocol、节点连线、图编译、dataclass、SQLite 表结构、参数化 SQL、事务、连接释放、JSON 序列化和时区统一。
@@ -295,13 +347,14 @@ START -> retrieve -> generate -> save_episode -> END
 
 ## 9. 紧接着要做的下一小步
 
-下一小步是“学习笔记的结构化基础”。围绕“记录用户主动沉淀的学习内容”完成一个闭环：
+本轮的问答应用服务已完成，等待用户执行离线验证：
 
-1. 定义学习笔记的数据结构：笔记正文、可选文档 ID 关联和创建时间。
-2. 在 SQLite 中创建独立笔记表，实现新增笔记和按时间读取；支持按文档 ID 过滤。
-3. 新增离线测试，验证写入、时间倒序、文档过滤、可选关联和必要字段校验。
-4. 本轮不自动从问答中生成笔记，不调用模型摘要，也不把笔记注入提示词。
-5. 通过后再利用笔记、问答和概念实现学习进度统计与个性化建议。
+1. 运行 `test_workflow.py`，确认已有工作流测试和新增应用服务测试均通过。
+2. 新增测试确认服务只暴露稳定结果对象，答案与引用仍由既有图生成，且情景记忆和工作记忆分别保留各自职责。
+3. 确认 `clear_session()` 只影响内存中的当前会话，不删除 SQLite 历史。
+4. 本轮不创建真实模型、Chroma 或 Gradio；这保证服务层仍可用假依赖稳定测试。
+
+通过后，下一小步将实现一个轻量的应用组装入口：集中创建真实 RAG、模型、SQLite 和当前会话工作记忆，再交给 `QuestionAnswerService`。之后才接入 Gradio 页面。
 
 ## 10. 教学与修改方式
 

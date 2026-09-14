@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import sqlite3
+import sys
 
 from app.document_processor import DocumentProcessor
+from app.learning_service import LearningService
+from app.memory import MemoryStore
 from app.models import get_embeddings
 from app.rag import DocumentRAG
 
@@ -47,6 +51,12 @@ def parse_arguments() -> argparse.Namespace:
         default="learning_documents",
         help="Chroma 集合名称，默认为 learning_documents。",
     )
+    parser.add_argument(
+        "--memory-db",
+        type=Path,
+        default=Path("data/memory/learning.db"),
+        help="学习记忆 SQLite 文件，默认为 data/memory/learning.db。",
+    )
     return parser.parse_args()
 
 
@@ -74,6 +84,33 @@ def main() -> None:
     print(f"切分模式：{structure_mode}")
     print(f"切分块数：{len(documents)}")
     print(f"索引写入数：{indexed_count}")
+
+    # 感知记忆属于学习支持的附加记录，不能掩盖已完成的 Chroma 索引结果。
+    try:
+        learning_service = LearningService(MemoryStore(arguments.memory_db))
+        learning_service.initialize()
+        perception = learning_service.record_document_perception(
+            documents,
+            arguments.markdown_path,
+        )
+        progress = learning_service.get_progress()
+    except (OSError, sqlite3.Error, TypeError, ValueError) as error:
+        print(f"警告：索引已完成，但文档感知记忆保存失败：{error}", file=sys.stderr)
+    else:
+        print(
+            "文档感知："
+            f"格式={perception.file_format} | "
+            f"大小={perception.file_size_bytes} 字节 | "
+            f"表格={perception.table_count} | "
+            f"图片={perception.image_count}"
+        )
+        print(
+            "学习进度："
+            f"文档={progress.document_count} | "
+            f"问答={progress.question_count} | "
+            f"笔记={progress.note_count} | "
+            f"概念={progress.concept_count}"
+        )
 
     for query in arguments.query:
         print(f"\n问题：{query}")

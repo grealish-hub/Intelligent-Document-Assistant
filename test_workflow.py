@@ -11,6 +11,7 @@ from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 
 from app.memory import MemoryStore, WorkingMemory, WorkingMemoryTurn
+from app.question_service import AnswerCitation, QuestionAnswerService
 from app.rag import DocumentRAG
 from app.workflow import (
     build_rag_graph,
@@ -146,6 +147,7 @@ def main() -> None:
     assert working_only_memory.list_recent_turns()[0].question == question
 
     test_working_memory_prompt(documents)
+    test_question_answer_service(documents)
 
     print("工作流离线测试通过。")
     print(f"问题：{result['question']}")
@@ -221,6 +223,56 @@ def test_working_memory_prompt(documents: list[Document]) -> None:
     )
     assert "近期对话：" not in human_message.content
     assert human_message.content.startswith("问题：那这个阈值是多少？\n\n可用资料：")
+
+
+def test_question_answer_service(documents: list[Document]) -> None:
+    """验证应用服务收敛输出边界，并能清空会话记忆。"""
+    with TemporaryDirectory() as temporary_directory:
+        memory_store = MemoryStore(Path(temporary_directory) / "memory.db")
+        memory_store.initialize()
+        working_memory = WorkingMemory(max_turns=2)
+        service = QuestionAnswerService(
+            FakeDocumentRAG(documents),
+            FakeListChatModel(
+                responses=[
+                    "多头注意力可以关注不同关系。[资料1]",
+                    "第二轮回答。[资料1]",
+                ]
+            ),
+            retrieve_k=1,
+            max_context_characters=1000,
+            memory_store=memory_store,
+            working_memory=working_memory,
+        )
+
+        first_result = service.ask("  多头注意力有什么作用？  ")
+        second_result = service.ask("再概括一次。")
+
+        assert first_result.question == "多头注意力有什么作用？"
+        assert first_result.answer == "多头注意力可以关注不同关系。[资料1]"
+        assert first_result.citations == (
+            AnswerCitation(
+                source_file="transformer.md",
+                section_path="注意力机制 / 多头注意力",
+                chunk_index=3,
+            ),
+        )
+        assert first_result.episode_id == 1
+        assert second_result.episode_id == 2
+        assert len(memory_store.list_recent_episodes()) == 2
+        assert len(working_memory.list_recent_turns()) == 2
+
+        service.clear_session()
+        assert working_memory.list_recent_turns() == []
+        assert working_memory.current_document_id is None
+        assert working_memory.learning_task is None
+
+    try:
+        service.ask("   ")
+    except ValueError as error:
+        assert str(error) == "question 必须是非空字符串。"
+    else:
+        raise AssertionError("空白问题应被应用服务拒绝。")
 
 
 if __name__ == "__main__":
