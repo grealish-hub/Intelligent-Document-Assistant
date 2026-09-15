@@ -2,23 +2,27 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
+import ask
 from langchain_core.documents import Document
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 
 from app.memory import MemoryStore, WorkingMemory, WorkingMemoryTurn
-from app.question_service import AnswerCitation, QuestionAnswerService
+from app.application import QuestionAnswerAppConfig, create_question_answer_service
+from app.question_service import AnswerCitation, QuestionAnswerService,QuestionAnswerResult
 from app.rag import DocumentRAG
 from app.workflow import (
     build_rag_graph,
     build_working_memory_context,
     create_generate_node,
 )
-
 
 class FakeDocumentRAG(DocumentRAG):
     """返回固定文档并记录检索参数的测试替身。"""
@@ -148,6 +152,8 @@ def main() -> None:
 
     test_working_memory_prompt(documents)
     test_question_answer_service(documents)
+    test_question_answer_application_factory()
+    test_ask_command()
 
     print("工作流离线测试通过。")
     print(f"问题：{result['question']}")
@@ -273,6 +279,114 @@ def test_question_answer_service(documents: list[Document]) -> None:
         assert str(error) == "question 必须是非空字符串。"
     else:
         raise AssertionError("空白问题应被应用服务拒绝。")
+
+
+def test_question_answer_application_factory() -> None:
+    """验证工厂只负责按配置组装真实依赖，不执行真实网络或向量调用。"""
+    config = QuestionAnswerAppConfig(
+        persist_directory="temporary/chroma",
+        collection_name="temporary_documents",
+        memory_database_path=Path("temporary/memory.db"),
+        retrieve_k=2,
+        max_context_characters=800,
+        working_memory_max_turns=4,
+        memory_max_turns=2,
+        memory_max_characters=300,
+    )
+    fake_embeddings = object()
+    fake_chat_model = object()
+    fake_rag = MagicMock()
+    fake_memory_store = MagicMock()
+    fake_working_memory = MagicMock()
+    fake_service = MagicMock()
+
+    with (
+        patch("app.application.get_embeddings", return_value=fake_embeddings),
+        patch("app.application.get_chat_model", return_value=fake_chat_model),
+        patch("app.application.DocumentRAG", return_value=fake_rag) as rag_class,
+        patch("app.application.MemoryStore", return_value=fake_memory_store) as store_class,
+        patch(
+            "app.application.WorkingMemory",
+            return_value=fake_working_memory,
+        ) as working_memory_class,
+        patch(
+            "app.application.QuestionAnswerService",
+            return_value=fake_service,
+        ) as service_class,
+    ):
+        service = create_question_answer_service(config)
+
+    assert service is fake_service
+    store_class.assert_called_once_with(config.memory_database_path)
+    fake_memory_store.initialize.assert_called_once_with()
+    rag_class.assert_called_once_with(
+        fake_embeddings,
+        persist_directory="temporary/chroma",
+        collection_name="temporary_documents",
+    )
+    working_memory_class.assert_called_once_with(max_turns=4)
+    service_class.assert_called_once_with(
+        fake_rag,
+        fake_chat_model,
+        retrieve_k=2,
+        max_context_characters=800,
+        memory_store=fake_memory_store,
+        working_memory=fake_working_memory,
+        memory_max_turns=2,
+        memory_max_characters=300,
+    )
+
+
+def test_ask_command() -> None:
+    """验证命令行入口只转换参数、调用服务并展示稳定结果。"""
+    result = QuestionAnswerResult(
+        question="HashMap 的树化阈值是多少？",
+        answer="链表长度达到 8 时会树化。[资料1]",
+        citations=(
+            AnswerCitation(
+                source_file="阿里二面准备.md",
+                section_path="阿里二面准备(Java 研发) > 数据结构",
+                chunk_index=1,
+            ),
+        ),
+        episode_id=7,
+    )
+    fake_service = MagicMock()
+    fake_service.ask.return_value = result
+    standard_output = StringIO()
+
+    with (
+        patch.object(
+            sys,
+            "argv",
+            [
+                "ask.py",
+                "HashMap 的树化阈值是多少？",
+                "--collection-name",
+                "ali_interview_markdown",
+                "--memory-db",
+                "temporary/memory.db",
+                "--k",
+                "3",
+            ],
+        ),
+        patch("ask.create_question_answer_service", return_value=fake_service) as factory,
+        redirect_stdout(standard_output),
+    ):
+        ask.main()
+
+    factory.assert_called_once_with(
+        QuestionAnswerAppConfig(
+            collection_name="ali_interview_markdown",
+            memory_database_path=Path("temporary/memory.db"),
+            retrieve_k=3,
+        )
+    )
+    fake_service.ask.assert_called_once_with("HashMap 的树化阈值是多少？")
+    output = standard_output.getvalue()
+    assert "回答：\n链表长度达到 8 时会树化。[资料1]" in output
+    assert "文件=阿里二面准备.md" in output
+    assert "情景记忆：已保存，ID=7。" in output
 
 
 if __name__ == "__main__":

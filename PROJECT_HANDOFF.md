@@ -1,6 +1,6 @@
 # 智能文档问答助手：学习与开发交接
 
-更新日期：2026-09-14
+更新日期：2026-09-15
 
 ## 1. 项目目标
 
@@ -177,7 +177,19 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 - 已新增 `QuestionAnswerService` 作为问答应用服务：在构造时复用现有 `build_rag_graph()` 编译一次图，对外只提供 `ask()` 和 `clear_session()`。
 - `ask()` 校验并规范化问题文本，执行完整检索问答流程，再将内部图状态收敛为不可变的 `QuestionAnswerResult`（问题、答案、引用、可选情景记忆 ID）；调用方不需要接触图中的 `documents` 与 `context` 中间字段。
 - 服务通过依赖注入接收已配置的 RAG、聊天模型和可选两类记忆，不读取环境变量、不重复实现检索、提示词或记忆规则；传入 `MemoryStore` 时调用方仍需先显式 `initialize()`。
-- `clear_session()` 仅清空当前实例持有的工作记忆，不删除 SQLite 中的情景记忆，供未来界面的“新对话”动作使用。当前代码待用户执行离线测试验证。
+- `clear_session()` 仅清空当前实例持有的工作记忆，不删除 SQLite 中的情景记忆，供未来界面的“新对话”动作使用。用户已执行离线测试验证。
+
+### `app/application.py`
+
+- 已新增 `QuestionAnswerAppConfig` 与 `create_question_answer_service()`：集中创建真实 Embedding、Chroma `DocumentRAG`、DeepSeek 聊天模型、SQLite `MemoryStore` 和单会话 `WorkingMemory`，最后组装为 `QuestionAnswerService`。
+- 配置对象集中保存 Chroma 目录、集合名、SQLite 路径和问答/记忆上限；未来 Gradio 或命令行只需传入配置，不直接创建底层依赖。
+- 工厂显式初始化 SQLite，避免在 `QuestionAnswerService` 内产生隐藏持久化副作用；本轮不执行真实模型或向量请求。用户已执行离线测试验证。
+
+### `ask.py`
+
+- 已新增真实问答命令行入口：解析问题、Chroma 目录/集合名、SQLite 路径、Top-K 与资料长度上限，将其转换为 `QuestionAnswerAppConfig` 后调用真实应用组装入口与 `QuestionAnswerService.ask()`。
+- 命令行会稳定输出问题、回答、每个引用的文件/章节/块编号，以及可选的 SQLite 情景记忆 ID；它不直接操作模型、Chroma、LangGraph 或 SQL。
+- 默认集合为 `learning_documents`，可通过 `--collection-name` 指向已有原生 Markdown 索引集合。用户已使用 `ali_interview_markdown` 完成离线与真实命令验证，确认回答、引用展示和情景记忆写入主链路可用。
 
 ### `test_workflow.py`
 
@@ -186,7 +198,9 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 - 已验证工作记忆模式：工作记忆能接收图生成的问答快照，容量超限时仅淘汰最旧轮次；与 SQLite 情景记忆同时启用时两者均正确保存。
 - 已验证工作记忆读取侧：历史顺序和字符上限正确，生成消息同时包含历史与本轮资料，未传入记忆时提示词保持原样。
 - 测试不访问 Chroma、Embedding、DeepSeek 或当前 PDF，专门验证节点连线、参数传递、状态合并、上下文编号、引用生成和情景记忆落库。
-- 已追加问答应用服务测试：覆盖问题规范化、稳定结果对象、情景记忆 ID、会话工作记忆清空与空白问题校验；待用户执行。
+- 已追加问答应用服务测试：覆盖问题规范化、稳定结果对象、情景记忆 ID、会话工作记忆清空与空白问题校验；用户已执行。
+- 已追加应用组装工厂测试：用替身覆盖模型、Chroma、SQLite 与服务构造，验证配置参数和初始化顺序，不访问真实网络或向量库；用户已执行。
+- 已追加问答命令行测试：用假服务验证 CLI 参数到配置对象的映射、服务调用及答案/引用/记忆 ID 输出，不访问真实模型或 Chroma；待用户执行。
 
 ### `test_memory.py`
 
@@ -221,6 +235,9 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 - `test_workflow.py` 已通过：带记忆模式能完成 `generate -> save_episode -> SQLite`，无记忆模式不会产生 `episode_id`。
 - `test_workflow.py` 已通过：工作记忆可选写入节点能在回答后更新会话，且不影响无记忆和仅工作记忆模式。
 - `test_workflow.py` 已通过：生成节点能读取有限工作记忆辅助连续提问，且仍以本轮检索资料作为事实依据。
+- `test_workflow.py` 已通过：问答应用服务能收敛工作流输出、写入可选情景记忆，并可单独清空会话工作记忆。
+- `test_workflow.py` 已通过：真实应用组装入口能按配置创建各依赖，并显式初始化 SQLite；测试全程使用替身，不访问外部模型或 Chroma。
+- `ask.py` 已通过：用户使用已有原生 Markdown Chroma 集合完成真实问答，确认检索、DeepSeek 回答、引用输出和 SQLite 情景记忆写入均正常。
 - `test_document_processor.py` 已通过：原生 Markdown 可直接按标题或纯文本切分，且生成块可被现有索引接口接受。
 - 以上测试均使用假依赖和临时数据库，证明当前工作流与情景记忆主链路不依赖真实检索质量和外部模型服务。
 
@@ -276,6 +293,8 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 - 已完成原生 Markdown 索引入口到文档感知记忆的接入，并已由用户用真实命令验证。
 - 已完成语义概念的应用服务入口代码，并由用户执行离线测试验证。
 - 已完成学习支持命令行入口代码，等待用户执行真实命令确认。
+- 已完成真实问答应用组装入口，并由用户执行离线测试验证。
+- 已完成真实问答命令行入口，并由用户完成离线和真实端到端验收。
 - 已完成原生 Markdown 分支的文件读取、切分和索引接口兼容性验证；用户已完成真实 Embedding、Chroma 写入和检索验收，确认基础检索链路正常。
 - HyDE、RRF、reranker 和 PDF 增强处理仍未实现，并按当前决策延期到整体闭环完成后的检索复测阶段。
 - 已理解：分块 metadata、稳定 ID、删除重建、Top K、向量 distance、自检查询、多查询扩展、去重、跨查询分数可比性、TypedDict 图状态、局部状态更新、节点工厂、闭包、Protocol、节点连线、图编译、dataclass、SQLite 表结构、参数化 SQL、事务、连接释放、JSON 序列化和时区统一。
@@ -347,14 +366,14 @@ START -> retrieve -> generate -> save_episode -> END
 
 ## 9. 紧接着要做的下一小步
 
-本轮的问答应用服务已完成，等待用户执行离线验证：
+下一小步将开始 Gradio 的“最小问答界面”：
 
-1. 运行 `test_workflow.py`，确认已有工作流测试和新增应用服务测试均通过。
-2. 新增测试确认服务只暴露稳定结果对象，答案与引用仍由既有图生成，且情景记忆和工作记忆分别保留各自职责。
-3. 确认 `clear_session()` 只影响内存中的当前会话，不删除 SQLite 历史。
-4. 本轮不创建真实模型、Chroma 或 Gradio；这保证服务层仍可用假依赖稳定测试。
+1. 首先只做集合配置、问题输入、提交、答案与引用展示以及“新对话”按钮；不在同一轮加入上传、笔记、进度和报告，避免界面职责失焦。
+2. 每个浏览器会话单独创建一个 `QuestionAnswerService`，使工作记忆能够在同一会话的连续提问中复用，同时不在不同用户或不同会话间串线。
+3. Gradio 回调只调用现有应用服务；模型、Chroma、SQLite 和工作流逻辑继续留在底层。
+4. 先用已有 `ali_interview_markdown` 集合验证连续两轮问答与“新对话”清空工作记忆，再逐步接入文档上传和学习支持面板。
 
-通过后，下一小步将实现一个轻量的应用组装入口：集中创建真实 RAG、模型、SQLite 和当前会话工作记忆，再交给 `QuestionAnswerService`。之后才接入 Gradio 页面。
+通过最小问答界面验收后，再扩展文档上传/索引和学习支持面板。
 
 ## 10. 教学与修改方式
 
