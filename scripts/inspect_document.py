@@ -1,7 +1,7 @@
 """手工检查 MarkItDown 转换结果和 Markdown 结构化分块。
 
 用法：
-    python inspect_document.py data/uploads/你的文件.pdf
+    python -m scripts.inspect_document data/uploads/你的文件.pdf
 """
 
 from __future__ import annotations

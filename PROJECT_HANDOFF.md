@@ -184,12 +184,27 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 - 已新增 `QuestionAnswerAppConfig` 与 `create_question_answer_service()`：集中创建真实 Embedding、Chroma `DocumentRAG`、DeepSeek 聊天模型、SQLite `MemoryStore` 和单会话 `WorkingMemory`，最后组装为 `QuestionAnswerService`。
 - 配置对象集中保存 Chroma 目录、集合名、SQLite 路径和问答/记忆上限；未来 Gradio 或命令行只需传入配置，不直接创建底层依赖。
 - 工厂显式初始化 SQLite，避免在 `QuestionAnswerService` 内产生隐藏持久化副作用；本轮不执行真实模型或向量请求。用户已执行离线测试验证。
+- 已新增 `DocumentIndexingAppConfig` 与 `create_document_indexing_service()`：集中创建 Markdown 处理器、真实 Embedding/Chroma RAG 与学习服务，使命令行和后续 Gradio 上传入口复用同一索引组装规则。用户已执行索引服务离线测试验证。
+
+### `app/indexing_service.py`
+
+- 已新增 `DocumentIndexingService`：执行原生 Markdown 读取、切分、Chroma 写入、文档感知记录和学习进度读取，并返回不可变的 `DocumentIndexingResult`。
+- 结果对象分离主索引结果与附加记忆结果：Chroma 写入成功但 SQLite 感知写入失败时，仍返回成功的文档/块数量，并在 `memory_warning` 中清晰说明附加记录失败原因，不把索引误报为失败。
+- `index_markdown.py` 已改为调用该服务，保留原有参数和可选 Top-K 验收输出；当前代码待用户执行真实命令回归验证。
+- 已新增上传暂存能力：浏览器上传的临时 Markdown 会按内容哈希保存到 `data/uploaded_markdown/doc_<hash>/原文件名` 后再索引，避免 Chroma metadata 指向会被 Gradio 清理的临时文件。当前代码待用户执行离线和真实界面验证。
 
 ### `ask.py`
 
 - 已新增真实问答命令行入口：解析问题、Chroma 目录/集合名、SQLite 路径、Top-K 与资料长度上限，将其转换为 `QuestionAnswerAppConfig` 后调用真实应用组装入口与 `QuestionAnswerService.ask()`。
 - 命令行会稳定输出问题、回答、每个引用的文件/章节/块编号，以及可选的 SQLite 情景记忆 ID；它不直接操作模型、Chroma、LangGraph 或 SQL。
 - 默认集合为 `learning_documents`，可通过 `--collection-name` 指向已有原生 Markdown 索引集合。用户已使用 `ali_interview_markdown` 完成离线与真实命令验证，确认回答、引用展示和情景记忆写入主链路可用。
+
+### `app/web.py` 与 `web.py`
+
+- 已新增 `SessionQuestionAnswerServices`：使用浏览器 `session_hash` 管理服务端内存中的 `QuestionAnswerService`，同一页面会话可复用工作记忆，不同会话相互隔离；集合名变更时会创建新的服务，避免跨文档复用旧会话上下文。
+- `web.py` 提供最小 Gradio `Blocks` 界面：集合名、问题输入、提交、答案、引用、状态和“新对话”按钮；页面关闭/刷新时通过 `unload` 移除会话服务引用。
+- 界面回调仅调用 `app.web.ask_in_session()`，不直接操作 Chroma、模型、LangGraph 或 SQLite；错误会转成页面状态提示。“新对话”仅清空工作记忆，不删除 SQLite 情景历史。用户已完成离线与真实界面验证。
+- Gradio 已新增折叠的“上传并建立 Markdown 索引”区域：选择 `.md` 文件后调用 `DocumentIndexingService`，展示文档 ID、块数量与进度，并把集合名同步回问答区。当前代码待用户执行离线和真实界面验证。
 
 ### `test_workflow.py`
 
@@ -221,6 +236,14 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 - 使用临时原生 Markdown 文件验证标题切分的章节路径、稳定文档 ID、纯文本降级、文件后缀和空内容校验。
 - 使用记录型向量库替身实际调用 `DocumentRAG.index_documents()`，验证生成块的 metadata 与删除旧块、稳定块 ID 的索引契约兼容；测试不创建真实向量或 Chroma 文件。
 
+### `test_web.py`
+
+- 已新增 Gradio 界面适配离线测试：用假服务验证同一会话复用服务、集合变更重建服务、会话清空/回收、引用格式与集合名校验；测试不启动浏览器、不创建模型或向量库。用户已执行。
+
+### `test_indexing_service.py`
+
+- 已新增文档索引应用服务离线测试：用处理器、RAG 和学习服务替身验证切分参数、索引写入、稳定结果对象、检索转发，以及 SQLite 附加记录失败不影响已完成索引的警告分支；用户已执行。
+
 ## 5. 已完成的实际验证
 
 - `Happy-LLM-0727.pdf` 可成功转换并保存为 `data/markdown/Happy-LLM-0727.md`。
@@ -238,6 +261,7 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 - `test_workflow.py` 已通过：问答应用服务能收敛工作流输出、写入可选情景记忆，并可单独清空会话工作记忆。
 - `test_workflow.py` 已通过：真实应用组装入口能按配置创建各依赖，并显式初始化 SQLite；测试全程使用替身，不访问外部模型或 Chroma。
 - `ask.py` 已通过：用户使用已有原生 Markdown Chroma 集合完成真实问答，确认检索、DeepSeek 回答、引用输出和 SQLite 情景记忆写入均正常。
+- `web.py` 已通过：用户完成最小 Gradio 界面的离线与真实验收，确认单会话问答、引用展示和“新对话”交互可用。
 - `test_document_processor.py` 已通过：原生 Markdown 可直接按标题或纯文本切分，且生成块可被现有索引接口接受。
 - 以上测试均使用假依赖和临时数据库，证明当前工作流与情景记忆主链路不依赖真实检索质量和外部模型服务。
 
@@ -295,6 +319,8 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 - 已完成学习支持命令行入口代码，等待用户执行真实命令确认。
 - 已完成真实问答应用组装入口，并由用户执行离线测试验证。
 - 已完成真实问答命令行入口，并由用户完成离线和真实端到端验收。
+- 已完成最小 Gradio 问答界面，并由用户完成离线与真实界面验收。
+- 已完成文档索引应用服务代码，用户已完成离线测试，等待真实命令回归验证。
 - 已完成原生 Markdown 分支的文件读取、切分和索引接口兼容性验证；用户已完成真实 Embedding、Chroma 写入和检索验收，确认基础检索链路正常。
 - HyDE、RRF、reranker 和 PDF 增强处理仍未实现，并按当前决策延期到整体闭环完成后的检索复测阶段。
 - 已理解：分块 metadata、稳定 ID、删除重建、Top K、向量 distance、自检查询、多查询扩展、去重、跨查询分数可比性、TypedDict 图状态、局部状态更新、节点工厂、闭包、Protocol、节点连线、图编译、dataclass、SQLite 表结构、参数化 SQL、事务、连接释放、JSON 序列化和时区统一。
@@ -364,16 +390,49 @@ START -> retrieve -> generate -> save_episode -> END
 - 只有在高质量输入下仍存在明显召回问题时，才继续实现或恢复 MQE 融合、RRF、HyDE、reranker、代码与正文分离、PDF 质量评估等增强功能。
 - 完成离线测试、真实模型集成测试和 Gradio 主流程验收。
 
-## 9. 紧接着要做的下一小步
+## 9. 当前 Gradio 完整页面与验收
 
-下一小步将开始 Gradio 的“最小问答界面”：
+本轮已将已有后端能力一次性接入 `web.py` 的三个标签页，并已由用户完成真实界面验收：
 
-1. 首先只做集合配置、问题输入、提交、答案与引用展示以及“新对话”按钮；不在同一轮加入上传、笔记、进度和报告，避免界面职责失焦。
-2. 每个浏览器会话单独创建一个 `QuestionAnswerService`，使工作记忆能够在同一会话的连续提问中复用，同时不在不同用户或不同会话间串线。
-3. Gradio 回调只调用现有应用服务；模型、Chroma、SQLite 和工作流逻辑继续留在底层。
-4. 先用已有 `ali_interview_markdown` 集合验证连续两轮问答与“新对话”清空工作记忆，再逐步接入文档上传和学习支持面板。
+- **文档库**：上传原生 Markdown、建立索引、显示索引结果、刷新当前 Chroma 集合的文档目录，并可通过用户选择的稳定 `document_id` 删除一份文档的全部文本块。删除成功后会同时清理该浏览器上传副本；只有位于 `data/uploaded_markdown/doc_<document_id>/` 的 Markdown 文件才允许删除，命令行索引的本地源文件不会被触碰。若上传副本清理失败，页面会把该警告和已完成的向量删除分别展示。
+- **问答**：保留集合名、连续问答、引用、情景记忆状态和“新对话”工作记忆清空功能。集合名位于页面顶部，三个标签页共用，避免上传和问答使用不同集合；它是允许手动输入新值的下拉框，页面加载或点击“刷新集合列表”会显示本地 Chroma 的已有集合。
+- **学习中心**：展示 SQLite 中的进度、建议、最近笔记和概念；支持保存笔记、保存结构化概念，并可导出带 UTC 时间戳的 JSON 学习报告。
+- `app/rag.py` 新增按 metadata 汇总 `IndexedDocument`、读取已有集合名，以及按 `document_id` 精确删除并保留来源路径的能力；`app/indexing_service.py` 再执行受目录边界约束的上传副本清理，页面不直接操纵 Chroma 或文件系统。
+- `app/application.py` 新增 `LearningAppConfig` 和 `create_learning_service()`，使索引和页面使用同一个明确初始化的 SQLite 组装入口。
+- `test_web.py` 已扩展为离线替身验证会话隔离、目录显示/删除、学习中心读取、笔记、概念和报告路径；`test_indexing_service.py` 已扩展为验证目录和删除调用的服务转发。用户已完成前端相关验证。
 
-通过最小问答界面验收后，再扩展文档上传/索引和学习支持面板。
+前端验收已完成，以下记录保留为已执行的验收路径：
+
+1. 运行 `python test_indexing_service.py` 与 `python test_web.py`。
+2. 启动 `python web.py`，确认顶部集合下拉框显示已有 Chroma 集合；在“文档库”刷新 `ali_interview_markdown`，确认能看到此前混入的两份文档。
+3. 选择“第二章 智能体发展史.md”对应条目，点击删除；再次刷新，确认它消失，而“阿里二面准备.md”仍存在；检查 `data/uploaded_markdown/doc_20582b9c843c8a5c/` 已不再保留该 Markdown 文件。
+4. 将“第二章 智能体发展史.md”重新上传到新集合（例如 `agent_history_markdown`），并分别在两个集合中提出对应问题。
+5. 在“学习中心”保存一条笔记和一个概念，刷新后确认计数增长；点击导出并下载 JSON 报告。
+
+当前仍优先支持结构可信的原生 Markdown；PDF 上传及其质量风险继续遵循暂停决策。下一阶段进入整体检索质量复测：先建立包含问题、预期章节与实际 Top-K 的可重复检索基线，再根据失准类型决定是否恢复 MQE、RRF、HyDE 或 reranker。
+
+### 检索质量回访：当前第一步（代码待用户验证）
+
+- 已新增 `app/retrieval_evaluation.py`：纯评测规则层，定义人工标注题、Top-K 结果和命中判定。只有当候选块的 `source_file` 与 `section_path` 同时匹配题集期望时，才计为一次 Recall@K 命中。
+- 已新增 `evaluate_retrieval.py`：真实命令行入口，只创建 Embedding 与指定 Chroma 集合并调用基础 `retrieve_with_scores()`；不调用聊天模型、不生成答案、不写入向量库或 SQLite。
+- 已新增 `data/evaluations/ali_interview_retrieval.json`：三道已知章节题构成第一份基线题集；后续应补充同义改写、相近概念和跨章节题，而不是只保留已知成功题。
+- 已新增 `test_retrieval_evaluation.py`：用假检索器验证题集读取、命中/MISS 判定和 Recall@K 报告格式，待用户执行。
+
+建议先运行：
+
+```powershell
+python -m tests.test_retrieval_evaluation
+python -m scripts.evaluate_retrieval .\data\evaluations\ali_interview_retrieval.json --collection-name "ali_interview_markdown" --k 3
+```
+
+记录每题的 Top-K 和最终 Recall@3；下一轮根据实际 MISS 的具体类型扩充题集或选择检索增强方案。
+
+### 目录整理（2026-09-18）
+
+- 根目录中仍在维护的 7 个离线回归测试已统一移入 `tests/`，以 `python -m tests.test_<模块>` 运行；它们均覆盖当前核心能力，不能视为无用测试删除。
+- 命令行入口已统一移入 `scripts/`，以 `python -m scripts.<入口>` 运行；`web.py` 保留在根目录作为唯一的 Gradio 启动入口。
+- 已删除与当前产品页面无关、只展示 Gradio 控件的旧 `demo.py`。旧 PDF 检查入口保留在 `scripts/inspect_document.py`，便于项目整体复测时使用。
+- 新增 `README.md` 说明结构与常用运行命令。业务模块与数据目录保持为 `app/`、`data/`，不改变现有功能的导入边界。
 
 ## 10. 教学与修改方式
 

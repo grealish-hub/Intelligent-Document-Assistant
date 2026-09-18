@@ -7,6 +7,9 @@ from pathlib import Path
 
 from app.memory import MemoryStore, WorkingMemory
 from app.models import get_chat_model, get_embeddings
+from app.document_processor import DocumentProcessor
+from app.indexing_service import DocumentIndexingService
+from app.learning_service import LearningService
 from app.question_service import QuestionAnswerService
 from app.rag import DocumentRAG
 
@@ -34,6 +37,62 @@ class QuestionAnswerAppConfig:
     working_memory_max_turns: int = 5
     memory_max_turns: int = 3
     memory_max_characters: int = 1500
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentIndexingAppConfig:
+    """创建真实文档索引服务所需的基础设施配置。"""
+
+    persist_directory: str = "data/chroma"
+    collection_name: str = "learning_documents"
+    memory_database_path: Path = Path("data/memory/learning.db")
+
+
+@dataclass(frozen=True, slots=True)
+class LearningAppConfig:
+    """创建学习支持服务所需的持久化配置。"""
+
+    memory_database_path: Path = Path("data/memory/learning.db")
+
+
+def create_learning_service(
+    config: LearningAppConfig | None = None,
+) -> LearningService:
+    """创建并初始化供 Web/CLI 共用的学习支持服务。"""
+    if config is None:
+        config = LearningAppConfig()
+    if not isinstance(config, LearningAppConfig):
+        raise TypeError("config 必须是 LearningAppConfig 或 None。")
+    service = LearningService(MemoryStore(config.memory_database_path))
+    service.initialize()
+    return service
+
+
+def create_document_indexing_service(
+    config: DocumentIndexingAppConfig | None = None,
+) -> DocumentIndexingService:
+    """创建连接真实 Embedding、Chroma 与 SQLite 的 Markdown 索引服务。"""
+    if config is None:
+        config = DocumentIndexingAppConfig()
+    if not isinstance(config, DocumentIndexingAppConfig):
+        raise TypeError("config 必须是 DocumentIndexingAppConfig 或 None。")
+
+    learning_service = create_learning_service(
+        LearningAppConfig(config.memory_database_path)
+    )
+    rag = DocumentRAG(
+        get_embeddings(),
+        persist_directory=config.persist_directory,
+        collection_name=config.collection_name,
+    )
+    return DocumentIndexingService(DocumentProcessor(), rag, learning_service)
+
+
+def list_document_collection_names(
+    persist_directory: str | Path = "data/chroma",
+) -> list[str]:
+    """读取已有集合名，供界面选择；不初始化 Embedding 或创建集合。"""
+    return DocumentRAG.list_collection_names(persist_directory)
 
 
 def create_question_answer_service(

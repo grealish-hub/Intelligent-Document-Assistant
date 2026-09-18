@@ -6,10 +6,32 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from pathlib import Path
+
+import chromadb
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_core.vectorstores import VectorStoreRetriever
+
+
+@dataclass(frozen=True, slots=True)
+class IndexedDocument:
+    """某个 Chroma 集合中一份已索引源文档的摘要。"""
+
+    document_id: str
+    source_file: str
+    chunk_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class DeletedIndexedDocument:
+    """从 Chroma 删除一份文档后保留的清理信息。"""
+
+    document_id: str
+    chunk_count: int
+    source_paths: tuple[Path, ...]
 
 
 class DocumentRAG:
@@ -62,6 +84,23 @@ class DocumentRAG:
         self.vector_store.add_documents(documents, ids=ids)
         return len(documents)
 
+    @staticmethod
+    def list_collection_names(
+        persist_directory: str | Path = "data/chroma",
+    ) -> list[str]:
+        """读取本地 Chroma 中已有集合名，不创建新的默认集合。"""
+        client = chromadb.PersistentClient(path=str(Path(persist_directory)))
+        collections = client.list_collections()
+        names = [
+            name
+            for collection in collections
+            for name in [
+                collection if isinstance(collection, str) else getattr(collection, "name", None)
+            ]
+            if isinstance(name, str) and name.strip()
+        ]
+        return sorted(set(names))
+
     def retrieve(self, question: str, k: int = 5) -> list[Document]:
         """返回与问题最相近的文本块，不暴露底层检索分数。"""
         return [
@@ -82,6 +121,59 @@ class DocumentRAG:
 
         results = self.vector_store.similarity_search_with_score(question, k=k)
         return [(document, float(score)) for document, score in results]
+
+    def list_indexed_documents(self) -> list[IndexedDocument]:
+        """按文档 ID 汇总当前集合中的文本块，供管理界面展示。
+
+        这里只读取每块本来就保存的 metadata；不依赖文件名猜测，也不读取
+        文本正文，因此同名但内容不同的文档仍可被准确区分。
+        """
+        result = self.vector_store.get(include=["metadatas"])
+        document_counts: dict[tuple[str, str], int] = {}
+        for metadata in result.get("metadatas") or []:
+            if not isinstance(metadata, dict):
+                continue
+            document_id = metadata.get("document_id")
+            source_file = metadata.get("source_file")
+            if not isinstance(document_id, str) or not document_id:
+                continue
+            if not isinstance(source_file, str) or not source_file:
+                source_file = "未知来源"
+            key = (document_id, source_file)
+            document_counts[key] = document_counts.get(key, 0) + 1
+
+        # 按（文件名，文档ID）字典序排序
+        return [
+            IndexedDocument(document_id, source_file, chunk_count)
+            for (document_id, source_file), chunk_count in sorted(
+                document_counts.items(), key=lambda item: (item[0][1], item[0][0])
+            )
+        ]
+
+    def delete_document(self, document_id: str) -> DeletedIndexedDocument:
+        """从当前集合精确删除文档块，并保留其来源路径供上层清理。"""
+        if not isinstance(document_id, str) or not document_id.strip():
+            raise ValueError("document_id 不能为空。")
+        normalized_id = document_id.strip()
+        existing = self.vector_store.get(
+            where={"document_id": normalized_id}, include=["metadatas"]
+        )
+        ids = existing.get("ids") or []
+        if not ids:
+            raise ValueError(f"当前集合中不存在文档 ID：{normalized_id}")
+        source_paths = {
+            Path(source_path)
+            for metadata in existing.get("metadatas") or []
+            if isinstance(metadata, dict)
+            and isinstance((source_path := metadata.get("source_path")), str)
+            and source_path.strip()
+        }
+        self.vector_store.delete(where={"document_id": normalized_id})
+        return DeletedIndexedDocument(
+            document_id=normalized_id,
+            chunk_count=len(ids),
+            source_paths=tuple(sorted(source_paths)),
+        )
 
     def as_retriever(self, k: int = 5) -> VectorStoreRetriever:
         """提供 LangChain 标准 Retriever，供下一阶段的问答链/图节点使用。"""

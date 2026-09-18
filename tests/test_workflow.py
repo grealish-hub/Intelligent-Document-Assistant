@@ -9,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
-import ask
+from scripts import ask
 from langchain_core.documents import Document
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, HumanMessage
@@ -360,7 +360,7 @@ def test_ask_command() -> None:
             sys,
             "argv",
             [
-                "ask.py",
+                "scripts.ask",
                 "HashMap 的树化阈值是多少？",
                 "--collection-name",
                 "ali_interview_markdown",
@@ -370,7 +370,10 @@ def test_ask_command() -> None:
                 "3",
             ],
         ),
-        patch("ask.create_question_answer_service", return_value=fake_service) as factory,
+        patch(
+            "scripts.ask.create_question_answer_service",
+            return_value=fake_service,
+        ) as factory,
         redirect_stdout(standard_output),
     ):
         ask.main()

@@ -4,14 +4,11 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-import sqlite3
-import sys
 
-from app.document_processor import DocumentProcessor
-from app.learning_service import LearningService
-from app.memory import MemoryStore
-from app.models import get_embeddings
-from app.rag import DocumentRAG
+from app.application import (
+    DocumentIndexingAppConfig,
+    create_document_indexing_service,
+)
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -66,56 +63,47 @@ def main() -> None:
     if arguments.k < 1:
         raise ValueError("--k 必须大于 0。")
 
-    processor = DocumentProcessor()
-    documents = processor.process_markdown_file(
+    indexing_service = create_document_indexing_service(
+        DocumentIndexingAppConfig(
+            persist_directory=arguments.persist_directory,
+            collection_name=arguments.collection_name,
+            memory_database_path=arguments.memory_db,
+        )
+    )
+    result = indexing_service.index_markdown(
         arguments.markdown_path,
         use_markdown_headings=not arguments.plain_text,
     )
-    rag = DocumentRAG(
-        get_embeddings(),
-        persist_directory=arguments.persist_directory,
-        collection_name=arguments.collection_name,
-    )
-    indexed_count = rag.index_documents(documents)
 
-    document_id = documents[0].metadata["document_id"]
-    structure_mode = documents[0].metadata["structure_mode"]
-    print(f"文档 ID：{document_id}")
-    print(f"切分模式：{structure_mode}")
-    print(f"切分块数：{len(documents)}")
-    print(f"索引写入数：{indexed_count}")
+    print(f"文档 ID：{result.document_id}")
+    print(f"切分模式：{result.structure_mode}")
+    print(f"切分块数：{result.chunk_count}")
+    print(f"索引写入数：{result.indexed_count}")
 
-    # 感知记忆属于学习支持的附加记录，不能掩盖已完成的 Chroma 索引结果。
-    try:
-        learning_service = LearningService(MemoryStore(arguments.memory_db))
-        learning_service.initialize()
-        perception = learning_service.record_document_perception(
-            documents,
-            arguments.markdown_path,
-        )
-        progress = learning_service.get_progress()
-    except (OSError, sqlite3.Error, TypeError, ValueError) as error:
-        print(f"警告：索引已完成，但文档感知记忆保存失败：{error}", file=sys.stderr)
+    if result.memory_warning is not None:
+        print(f"警告：{result.memory_warning}")
     else:
+        assert result.perception is not None
+        assert result.progress is not None
         print(
             "文档感知："
-            f"格式={perception.file_format} | "
-            f"大小={perception.file_size_bytes} 字节 | "
-            f"表格={perception.table_count} | "
-            f"图片={perception.image_count}"
+            f"格式={result.perception.file_format} | "
+            f"大小={result.perception.file_size_bytes} 字节 | "
+            f"表格={result.perception.table_count} | "
+            f"图片={result.perception.image_count}"
         )
         print(
             "学习进度："
-            f"文档={progress.document_count} | "
-            f"问答={progress.question_count} | "
-            f"笔记={progress.note_count} | "
-            f"概念={progress.concept_count}"
+            f"文档={result.progress.document_count} | "
+            f"问答={result.progress.question_count} | "
+            f"笔记={result.progress.note_count} | "
+            f"概念={result.progress.concept_count}"
         )
 
     for query in arguments.query:
         print(f"\n问题：{query}")
         for rank, (document, distance) in enumerate(
-            rag.retrieve_with_scores(query, k=arguments.k),
+            indexing_service.retrieve_with_scores(query, k=arguments.k),
             start=1,
         ):
             metadata = document.metadata

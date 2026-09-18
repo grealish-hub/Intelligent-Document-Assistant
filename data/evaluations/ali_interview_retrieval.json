@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "hashmap-treeify",
+      "question": "HashMap 链表长度达到什么阈值会转为红黑树？",
+      "expected": {
+        "source_file": "阿里二面准备.md",
+        "section_contains": "数据结构"
+      }
+    },
+    {
+      "id": "database-index",
+      "question": "数据库索引有哪些优点和缺点？",
+      "expected": {
+        "source_file": "阿里二面准备.md",
+        "section_contains": "数据库"
+      }
+    },
+    {
+      "id": "tcp-handshake",
+      "question": "HTTP 建立 TCP 连接需要经过几次握手？",
+      "expected": {
+        "source_file": "阿里二面准备.md",
+        "section_contains": "计算机网络"
+      }
+    }
+  ]
+}
