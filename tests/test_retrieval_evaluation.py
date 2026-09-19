@@ -77,9 +77,7 @@ def main() -> None:
         )
         cases = load_retrieval_evaluation_cases(path)
 
-    cases.append(
-        RetrievalEvaluationCase("miss", "未命中题", "课程.md", "检索")
-    )
+    cases.append(RetrievalEvaluationCase("miss", "未命中题", "课程.md", "检索"))
     results = evaluate_retrieval(FakeRetriever(), cases, k=3)
     assert [result.matched for result in results] == [True, False]
     assert results[0].hits[0].chunk_index == 2

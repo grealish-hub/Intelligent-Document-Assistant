@@ -124,8 +124,8 @@ def evaluate_retrieval(
             )
 
         matched = any(
-            hit.source_file == case.expected_source_file
-            and case.expected_section_contains in hit.section_path
+            hit.source_file == case.expected_source_file # 来源文件名精确匹配
+            and case.expected_section_contains in hit.section_path # 章节路径包含预期章节
             for hit in hits
         )
         results.append(
@@ -136,10 +136,14 @@ def evaluate_retrieval(
 
 def format_retrieval_evaluation(
     results: list[RetrievalEvaluationResult],
+    *,
+    value_label: str = "distance",
 ) -> str:
     """输出适合终端人工复查的基线报告。"""
     if not results:
         raise ValueError("results 不能为空。")
+    if not isinstance(value_label, str) or not value_label.strip():
+        raise ValueError("value_label 必须是非空字符串。")
     passed_count = sum(result.matched for result in results)
     lines = [
         "基础检索评测结果："
@@ -155,7 +159,7 @@ def format_retrieval_evaluation(
         )
         for hit in result.hits:
             lines.append(
-                f"  Top {hit.rank} | distance={hit.distance:.4f} | "
+                f"  Top {hit.rank} | {value_label}={hit.distance:.4f} | "
                 f"{hit.source_file} > {hit.section_path} > 块 {hit.chunk_index}"
             )
     return "\n".join(lines)

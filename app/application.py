@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app.memory import MemoryStore, WorkingMemory
 from app.models import get_chat_model, get_embeddings
-from app.document_processor import DocumentProcessor
+from app.document_processor import DocumentProcessor, MarkdownChunkConfig
 from app.indexing_service import DocumentIndexingService
 from app.learning_service import LearningService
 from app.question_service import QuestionAnswerService
@@ -41,11 +41,17 @@ class QuestionAnswerAppConfig:
 
 @dataclass(frozen=True, slots=True)
 class DocumentIndexingAppConfig:
-    """创建真实文档索引服务所需的基础设施配置。"""
+    """创建真实文档索引服务所需的基础设施配置。
+
+    ``chunk_size`` 和 ``chunk_overlap`` 只影响本次新建索引时的文本切分；
+    已写入 Chroma 的历史文本块不会被自动修改。
+    """
 
     persist_directory: str = "data/chroma"
     collection_name: str = "learning_documents"
     memory_database_path: Path = Path("data/memory/learning.db")
+    chunk_size: int = 1000
+    chunk_overlap: int = 150
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +91,13 @@ def create_document_indexing_service(
         persist_directory=config.persist_directory,
         collection_name=config.collection_name,
     )
-    return DocumentIndexingService(DocumentProcessor(), rag, learning_service)
+    processor = DocumentProcessor(
+        chunk_config=MarkdownChunkConfig(
+            chunk_size=config.chunk_size,
+            chunk_overlap=config.chunk_overlap,
+        )
+    )
+    return DocumentIndexingService(processor, rag, learning_service)
 
 
 def list_document_collection_names(

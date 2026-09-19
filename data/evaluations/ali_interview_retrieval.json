@@ -24,6 +24,30 @@
         "source_file": "阿里二面准备.md",
         "section_contains": "计算机网络"
       }
+    },
+    {
+      "id": "hashmap-long-chain",
+      "question": "哈希冲突后，HashMap 桶里的链表过长会如何改善查询效率？",
+      "expected": {
+        "source_file": "阿里二面准备.md",
+        "section_contains": "数据结构"
+      }
+    },
+    {
+      "id": "database-btree-io",
+      "question": "数据库索引为什么采用 B+ 树能够减少磁盘 I/O？",
+      "expected": {
+        "source_file": "阿里二面准备.md",
+        "section_contains": "数据库"
+      }
+    },
+    {
+      "id": "cache-miss-read",
+      "question": "采用缓存和数据库读写分离时，读请求未命中缓存后通常怎么处理？",
+      "expected": {
+        "source_file": "阿里二面准备.md",
+        "section_contains": "分布式/集群等高级主题"
+      }
     }
   ]
 }

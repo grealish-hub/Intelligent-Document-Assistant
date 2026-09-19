@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "external-symptoms-floating-weak",
+      "question": "太阳病的外证尚未解除，同时脉象浮弱时，文中记载宜用什么方？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "四七"}
+    },
+    {
+      "id": "mahuang-no-sweat-body-pain",
+      "question": "太阳病脉浮紧、无汗发热且身体疼痛，多日表证未解时，原文对应哪一方？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "五一"}
+    },
+    {
+      "id": "spontaneous-nosebleed-recovery",
+      "question": "太阳病脉浮紧、发热而身无汗时，出现自发鼻衄在原文中意味着什么？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "五二"}
+    },
+    {
+      "id": "fire-forced-sweating",
+      "question": "太阳病中风后以火劫强行发汗，出现身黄、口干咽烂等表现时，原文归入哪一条？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "一百二十四"}
+    },
+    {
+      "id": "fire-reversal-restlessness",
+      "question": "火逆后又以烧针发汗而出现烦躁，原文对应什么方？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "一百三十二"}
+    }
+  ]
+}

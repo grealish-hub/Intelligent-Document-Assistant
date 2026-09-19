@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "hashmap-treeify",
+      "question": "HashMap 链表长度达到什么阈值会转为红黑树？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "数据结构"}
+    },
+    {
+      "id": "database-index",
+      "question": "数据库索引有哪些优点和缺点？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "数据库"}
+    },
+    {
+      "id": "tcp-handshake",
+      "question": "HTTP 建立 TCP 连接需要经过几次握手？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "计算机网络"}
+    },
+    {
+      "id": "hashmap-long-chain",
+      "question": "哈希冲突后，HashMap 桶里的链表过长会如何改善查询效率？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "数据结构"}
+    },
+    {
+      "id": "database-btree-io",
+      "question": "数据库索引为什么采用 B+ 树能够减少磁盘 I/O？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "数据库"}
+    },
+    {
+      "id": "cache-miss-read",
+      "question": "采用缓存和数据库读写分离时，读请求未命中缓存后通常怎么处理？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "分布式/集群等高级主题"}
+    },
+    {
+      "id": "hashmap-put-collision",
+      "question": "HashMap 的 put 操作发生哈希冲突后，新的键值对如何处理？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "数据结构"}
+    },
+    {
+      "id": "concurrenthashmap-locking",
+      "question": "ConcurrentHashMap 为什么比在整个方法上加 synchronized 的并发性能更好？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "数据结构"}
+    },
+    {
+      "id": "string-builder-safety",
+      "question": "StringBuffer 和 StringBuilder 在可变性与线程安全性方面有什么区别？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "Java 基础"}
+    },
+    {
+      "id": "java-io-models",
+      "question": "Java 的 BIO、NIO 和 AIO 分别对应哪些 I/O 模型？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "Java 基础"}
+    },
+    {
+      "id": "g1-cms-choice",
+      "question": "选择 G1 或 CMS 垃圾收集器时，需要考虑哪些差异？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "Java 高级"}
+    },
+    {
+      "id": "minor-full-gc-trigger",
+      "question": "Minor GC 和 Full GC 分别在什么情况下触发？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "Java 高级"}
+    },
+    {
+      "id": "mysql-isolation-default",
+      "question": "MySQL 默认采用哪一种事务隔离级别？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "数据库"}
+    },
+    {
+      "id": "sql-index-invalid",
+      "question": "哪些 SQL 写法会让已有索引无法被有效使用，导致全表扫描？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "数据库"}
+    },
+    {
+      "id": "process-thread-resources",
+      "question": "进程与线程在资源占有和 CPU 调度方面分别承担什么角色？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "操作系统"}
+    },
+    {
+      "id": "shared-memory-ipc",
+      "question": "为什么共享内存通常被认为是效率很高的进程间通信方式？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "操作系统"}
+    },
+    {
+      "id": "http-https-connection",
+      "question": "HTTP 和 HTTPS 建立通信时与 TCP、SSL 的关系有什么不同？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "计算机网络"}
+    },
+    {
+      "id": "tcp-reliability",
+      "question": "TCP 通过哪些机制保证数据可靠传输？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "计算机网络"}
+    },
+    {
+      "id": "load-balancing-layers",
+      "question": "四层负载均衡和七层负载均衡分别工作在哪一层，有何区别？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "分布式/集群等高级主题"}
+    },
+    {
+      "id": "session-cluster-sync",
+      "question": "集群部署时，用户 Session 可以怎样存放或同步？",
+      "expected": {"source_file": "阿里二面准备.md", "section_contains": "分布式/集群等高级主题"}
+    }
+  ]
+}

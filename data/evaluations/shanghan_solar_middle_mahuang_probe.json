@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "mahuang-source-wording",
+      "question": "太阳病，脉浮紧、无汗发热、身疼痛，八九日仍不解且表证还在，原文应如何处理？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "五一"}
+    },
+    {
+      "id": "mahuang-shortened-symptoms",
+      "question": "无汗发热、脉浮紧并有身痛的太阳表证，文中主张怎样发汗？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "五一"}
+    },
+    {
+      "id": "mahuang-formula-symptoms",
+      "question": "本文所述的麻黄汤证有哪些脉象、出汗、发热和身痛表现？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "五一"}
+    }
+  ]
+}

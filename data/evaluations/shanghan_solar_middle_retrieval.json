@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "external-symptoms-floating-weak",
+      "question": "太阳病的外证尚未解除，同时脉象浮弱时，文中记载宜用什么方？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "四七"}
+    },
+    {
+      "id": "mahuang-no-sweat-body-pain",
+      "question": "太阳病脉浮紧、无汗发热且身体疼痛，多日表证未解时，原文对应哪一方？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "五一"}
+    },
+    {
+      "id": "spontaneous-nosebleed-recovery",
+      "question": "太阳病脉浮紧、发热而身无汗时，出现自发鼻衄在原文中意味着什么？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "五二"}
+    },
+    {
+      "id": "post-sweat-thirst-five-ling",
+      "question": "太阳病发汗后大汗出、胃中干、烦躁不得眠，又有小便不利和消渴，原文对应什么方？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "七六"}
+    },
+    {
+      "id": "water-reversal",
+      "question": "外感后仍有表里证，口渴想喝水但水一入口就吐，文中将这种情况称为什么并对应什么方？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "八十"}
+    },
+    {
+      "id": "post-treatment-restlessness-insomnia",
+      "question": "发汗、吐或下之后出现虚烦不得眠，严重时反复颠倒，文中首先对应哪一方？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "八四"}
+    },
+    {
+      "id": "post-sweat-true-wu",
+      "question": "太阳病发汗后仍发热，伴心下悸、头眩和振振欲仆，原文对应什么方？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "九十"}
+    },
+    {
+      "id": "dry-throat-no-sweating",
+      "question": "文中将咽喉干燥列为哪一种治疗操作的禁忌？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "九一"}
+    },
+    {
+      "id": "shaoyang-core-signs",
+      "question": "往来寒热、胸胁苦满、不欲食和心烦喜呕共同出现时，文中归为哪一方的主证？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "一百零五"}
+    },
+    {
+      "id": "one-chaihu-sign",
+      "question": "原文如何说明柴胡证所需的症状数量：是否必须全部症状齐备？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "一百一十三"}
+    },
+    {
+      "id": "dachaihu-after-repeated-purging",
+      "question": "太阳病迁延十余日又多次攻下，柴胡证仍在且呕吐不止、心下急、郁郁微烦时，原文后续用什么方？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "一百一十六"}
+    },
+    {
+      "id": "bladder-heat-blood-stasis",
+      "question": "太阳病未解而热结膀胱，表现烦躁近狂、血自下或少腹急结时，文中对应什么方？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "一百一十九"}
+    },
+    {
+      "id": "blood-stasis-tongue-pulse",
+      "question": "原文判断瘀血时提到的典型舌象和脉象分别是什么？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "判断瘀血的方法"}
+    },
+    {
+      "id": "fire-forced-sweating",
+      "question": "太阳病中风后以火劫强行发汗，出现身黄、口干咽烂等表现时，原文归入哪一条？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "一百二十四"}
+    },
+    {
+      "id": "fire-induced-shock",
+      "question": "伤寒患者被火迫劫后出现亡阳、惊狂和起卧不安，原文对应什么方？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "一百二十五"}
+    },
+    {
+      "id": "burning-needle-rushing-piglet",
+      "question": "烧针发汗后针处寒、核起而赤，并见气从少腹上冲心的奔豚表现时，文中对应什么方？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "一百三十一"}
+    },
+    {
+      "id": "fire-reversal-restlessness",
+      "question": "火逆后又以烧针发汗而出现烦躁，原文对应什么方？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "一百三十二"}
+    },
+    {
+      "id": "warming-needle-fright",
+      "question": "太阳伤寒患者加用温针后，原文指出可能出现什么反应？",
+      "expected": {"source_file": "4.辨太阳病脉证并治法中篇.md", "section_contains": "一百三十三"}
+    }
+  ]
+}

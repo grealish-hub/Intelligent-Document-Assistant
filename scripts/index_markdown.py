@@ -49,6 +49,18 @@ def parse_arguments() -> argparse.Namespace:
         help="Chroma 集合名称，默认为 learning_documents。",
     )
     parser.add_argument(
+        "--chunk-size",
+        type=int,
+        default=1000,
+        help="单个文本块的最大字符数，默认为 1000。",
+    )
+    parser.add_argument(
+        "--chunk-overlap",
+        type=int,
+        default=150,
+        help="相邻文本块的重叠字符数，默认为 150，且必须小于块大小。",
+    )
+    parser.add_argument(
         "--memory-db",
         type=Path,
         default=Path("data/memory/learning.db"),
@@ -68,6 +80,8 @@ def main() -> None:
             persist_directory=arguments.persist_directory,
             collection_name=arguments.collection_name,
             memory_database_path=arguments.memory_db,
+            chunk_size=arguments.chunk_size,
+            chunk_overlap=arguments.chunk_overlap,
         )
     )
     result = indexing_service.index_markdown(

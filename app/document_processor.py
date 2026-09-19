@@ -26,6 +26,22 @@ class MarkdownChunkConfig:
     chunk_size: int = 1000
     chunk_overlap: int = 150
 
+    # 初始化后检查参数有效性
+    def __post_init__(self) -> None:
+        """在创建切分器前拒绝无法执行或没有意义的参数组合。"""
+        if not isinstance(self.chunk_size, int) or isinstance(self.chunk_size, bool):
+            raise TypeError("chunk_size 必须是整数。")
+        if not isinstance(self.chunk_overlap, int) or isinstance(
+            self.chunk_overlap, bool
+        ):
+            raise TypeError("chunk_overlap 必须是整数。")
+        if self.chunk_size < 1:
+            raise ValueError("chunk_size 必须大于 0。")
+        if self.chunk_overlap < 0:
+            raise ValueError("chunk_overlap 不能小于 0。")
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("chunk_overlap 必须小于 chunk_size。")
+
 
 HEADERS_TO_SPLIT_ON = [
     ("#", "Header 1"),

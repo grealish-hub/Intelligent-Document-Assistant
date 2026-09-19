@@ -104,8 +104,9 @@ LangChain 组件
 ### MQE 原型
 
 - `app/query_expansion.py`：`MultiQueryExpander.expand()` 使用聊天模型生成固定数量的 JSON 查询，并校验类型、数量和重复项。
-- `app/multi_query_retriever.py`：已实现原始查询与扩展查询的检索、按 `(document_id, chunk_index)` 去重、保留最小 distance 和最终截断。
-- `RetrievalCandidate` dataclass 已加入，但尚未接入现有方法；RRF 尚未实现。
+- `app/multi_query_retriever.py`：保留原有的最小 distance 合并方法，并新增 `retrieve_with_rrf_details()`：原始查询和扩展查询各自取候选、按 `(document_id, chunk_index)` 去重、依据 RRF 名次分数融合，并保留命中该候选的查询列表供评测复查。
+- `RetrievalCandidate` 现承载 RRF 分数与命中查询；RRF 的离线替身测试新增为 `tests/test_multi_query_retriever.py`，待用户执行。
+- `scripts/evaluate_multi_query_retrieval.py` 新增真实 MQE + RRF 评测入口：读取题集和已有 Chroma 集合，调用 DeepSeek 生成扩展查询，展示 RRF Top-K、Recall@K 与每题生成的查询；不写入 Chroma 或 SQLite，待用户执行。
 - 曾使用独立手工脚本验证查询扩展和 MQE 候选结果；由于该优化路线已暂停，脚本已清理，历史实验结论保留在本文档。
 
 ### `app/memory.py`
@@ -269,7 +270,7 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 
 - 已删除 `test_model.py`：只执行一次真实模型连通性调用，不能作为稳定离线回归测试。
 - 已删除 `test_rag.py`：绑定质量不佳的 PDF 和特定诊断文本，已由原生 Markdown 验收入口取代。
-- 已删除 `test_query_expansion.py` 与 `test_multi_query_retriever.py`：对应当前明确暂停的 MQE 优化路线；恢复该路线时再按当时的高质量输入重建验证。
+- 曾删除旧的 `test_query_expansion.py` 与 `test_multi_query_retriever.py`：它们对应当时暂停的 MQE 路线。现因结构可信大文档出现明确 MISS，已重新建立 RRF 专用的 `tests/test_multi_query_retriever.py`；查询扩展器的单独测试仍待后续补充。
 - 继续保留 `test_document_processor.py`、`test_memory.py`、`test_workflow.py` 和 `test_learning_support.py`，它们覆盖仍在演进的核心功能且不依赖外部模型。
 
 ## 6. 当前问题、实验结论与暂停决策
@@ -322,7 +323,7 @@ START -> retrieve -> generate -> save_episode -> save_working_memory -> END
 - 已完成最小 Gradio 问答界面，并由用户完成离线与真实界面验收。
 - 已完成文档索引应用服务代码，用户已完成离线测试，等待真实命令回归验证。
 - 已完成原生 Markdown 分支的文件读取、切分和索引接口兼容性验证；用户已完成真实 Embedding、Chroma 写入和检索验收，确认基础检索链路正常。
-- HyDE、RRF、reranker 和 PDF 增强处理仍未实现，并按当前决策延期到整体闭环完成后的检索复测阶段。
+- HyDE、reranker 和 PDF 增强处理仍未实现。RRF 已恢复为仅用于大文档检索评测的实验能力，尚未接入问答工作流；是否保留取决于与基础检索的对照结果。
 - 已理解：分块 metadata、稳定 ID、删除重建、Top K、向量 distance、自检查询、多查询扩展、去重、跨查询分数可比性、TypedDict 图状态、局部状态更新、节点工厂、闭包、Protocol、节点连线、图编译、dataclass、SQLite 表结构、参数化 SQL、事务、连接释放、JSON 序列化和时区统一。
 
 ## 8. 后续功能模块路线图
@@ -415,8 +416,30 @@ START -> retrieve -> generate -> save_episode -> END
 
 - 已新增 `app/retrieval_evaluation.py`：纯评测规则层，定义人工标注题、Top-K 结果和命中判定。只有当候选块的 `source_file` 与 `section_path` 同时匹配题集期望时，才计为一次 Recall@K 命中。
 - 已新增 `evaluate_retrieval.py`：真实命令行入口，只创建 Embedding 与指定 Chroma 集合并调用基础 `retrieve_with_scores()`；不调用聊天模型、不生成答案、不写入向量库或 SQLite。
-- 已新增 `data/evaluations/ali_interview_retrieval.json`：三道已知章节题构成第一份基线题集；后续应补充同义改写、相近概念和跨章节题，而不是只保留已知成功题。
-- 已新增 `test_retrieval_evaluation.py`：用假检索器验证题集读取、命中/MISS 判定和 Recall@K 报告格式，待用户执行。
+- 已新增 `data/evaluations/ali_interview_retrieval.json`：初始三道已知章节题构成第一份基线题集；用户已执行真实评测，三题均在 Top 1 命中预期章节，Recall@3 为 3/3。该结果仅证明基础链路对已知直接提问有效，不能代表总体质量。
+- 题集已扩充至六题：新增 HashMap 长链优化（同义改写）、B+ 树降低磁盘 I/O（相近概念）以及缓存未命中后的读路径（跨章节干扰）。用户已完成第二轮真实评测，6 题均在 Top 1 命中预期章节，Recall@3 为 6/6；其中跨章节题的 Top 1 正确落在“分布式/集群等高级主题”，说明相近的“数据库”词汇没有干扰首位结果。
+- 当前决策：对于 54 KB 的阿里面试 Markdown，基础检索已满足当前基线，用户已先完成 6 题、再完成扩展 20 题的真实评测，两次 Recall@3 均为 100%。该结论不适用于当前 222 KB 的中医 Markdown：后者已出现明确召回不足，故仅恢复 MQE + RRF 的离线对照评测；HyDE、reranker 仍不实现，也不把 MQE 接入问答工作流。
+- 为降低六题样本的偶然性，已新增 `data/evaluations/ali_interview_retrieval_extended.json`：保留原 6 题并扩充为 20 题，覆盖数据结构、Java 基础、Java 高级、数据库、操作系统、计算机网络与分布式/集群等高级主题。用户已执行通过，说明当前 54 KB Markdown 的题目覆盖评测没有发现 MISS；它不能替代大型文档的规模评测。
+- `Happy-LLM-0727.md` 约 354 KB，但其标题结构不可信，不能作为结构可信大型文档的主评测对象。后续需要提供或选定一份有稳定 Markdown 标题层级的大型文档，并建立独立题集与 Chroma 集合；届时才能分析规模、章节数量和源结构对检索质量的影响。
+- 用户已将 `data/markdown/4.辨太阳病脉证并治法中篇.md` 写入独立 Chroma 集合 `shanghan_solar_middle`：文件约 222 KB、116 个 Markdown 标题，标题切分得到 156 个块，稳定文档 ID 为 `doc_f1e2faaf48013cda`。用户决定暂不评测“上篇”，集中验证这一份较大文档。
+- 已新增 `data/evaluations/shanghan_solar_middle_retrieval.json`：18 道人工标注题覆盖文档开头、中段和末段的不同条文、方名、症状与禁忌表述，待用户以 `shanghan_solar_middle` 集合执行 Recall@3 评测。题集仅用于评估文本检索定位，不可作为医疗诊断或用药依据。
+- 用户已执行 18 题的大文档 Recall@3 评测，严格按“目标文件 + 目标条文”判断为 16/18（88.9%）。两题未进入 Top 3：`五一` 的麻黄汤证与 `五二` 的自衄条文；另有 `四七`、`一百二十四` 与 `一百三十二` 虽在 Top 3 命中，但目标条文仅排在 Top 2，因此严格 Top 1 命中为 13/18。不能以 Recall@3 代替首位精度。
+- `五二` 的 Top 1 为相邻的 `五一`，其中也含有“衄乃解”的回答证据；这表明当前结果同时存在“相邻条文混淆”与“评价标注必须精确到条文”的边界问题。已新增 `data/evaluations/shanghan_solar_middle_diagnostic.json`，只保留两条 MISS 与三条目标排在 Top 2 的案例，待用户用 Top 10 检查正确条文的实际排名；在此之前不调整切分或引入检索增强。
+- 用户已完成上述 Top 10 诊断：`四七`、`一百二十四`、`一百三十二` 均为目标排第 2 的排序问题；`五二` 排第 9，且 Top 1 的相邻 `五一` 仍包含“衄乃解”的可回答证据；`五一` 在 Top 10 外，是当前唯一已确认的基础召回不足案例。严格 Recall@10 为 4/5（80%）。
+- 已新增 `data/evaluations/shanghan_solar_middle_mahuang_probe.json`：以三种不含具体条文编号的单目标问法探查 `五一` 是否对查询措辞敏感。用户已完成：贴近原文的问法将 `五一` 提升到 Top 5，压缩症状表达仍在 Top 10 外，只问麻黄汤证表现的问法将其排在 Top 4。这证明文档块存在，但基础单查询对措辞敏感且排序较弱。
+- 后续决策：现有证据表明更贴近条文的补充查询可把 `五一` 带回候选集，已实现 MQE + RRF 的对照评测入口。下一步由用户在同一题集上运行对照；只有 RRF 明确提升命中或首位排序，才讨论是否接入工作流。若无提升，再检查 `五一` 所在分块内容与长度。
+- 用户已完成 MQE + RRF 的真实对照：在 5 个边界题上，RRF 的 Recall@3 仍为 3/5（60%），与基础检索相同；扩大到 Top 5 也未召回 `五一` 与 `五二`。DeepSeek 生成的麻黄汤改写已非常贴近原文，但 RRF 仍使重复出现在多条查询中的泛化条文占据前列，未将仅在少数改写中出现的 `五一` 提升。
+- 当前决策：不将 MQE + RRF 接入问答工作流。该实验否定了“仅增加改写并按 RRF 融合即可解决当前问题”的假设。下一次应保持模型、文档和题集不变，仅以独立 Chroma 集合比较更小的文本块配置（建议 500/75）与当前默认 1000/150 的 Recall@3；借此检验长块内的讲解文本是否稀释了条文的向量表示。
+- 为执行该单变量实验，`DocumentIndexingAppConfig` 与 `python -m scripts.index_markdown` 已支持 `chunk_size` / `chunk_overlap`（命令行参数为 `--chunk-size` / `--chunk-overlap`）；它们只作用于新建索引，默认仍为 `1000/150`，现有网页上传和旧命令行为不变。`MarkdownChunkConfig` 会拒绝非整数、非正块大小、负重叠或“重叠不小于块大小”的非法组合。新增 `tests/test_application.py` 以离线替身验证该参数从应用组装层传至 `DocumentProcessor`，待用户执行。
+- 下一次真实对照必须保留原集合 `shanghan_solar_middle` 不动（默认 `1000/150`、156 块、Recall@3 为 `16/18`、严格 Top 1 为 `13/18`），只新建集合 `shanghan_solar_middle_500`，以相同文档和嵌入模型索引 `500/75`。随后只运行同一份 18 题基础评测，不运行 MQE：`python -m scripts.evaluate_retrieval .\\data\\evaluations\\shanghan_solar_middle_retrieval.json --collection-name "shanghan_solar_middle_500" --k 3`。记录新集合块数、Recall@3、严格 Top 1 和每个 MISS，再与基线比较；不要把两个集合的结果混合解释。
+- 用户已完成 `500/75` 的真实基础评测。检索输出中的块编号最大至 242，表明该独立集合共有 243 块；Recall@3 为 `17/18`（94.4%），较默认 `1000/150` 的 `16/18` 提升 1 题（+5.5 个百分点）。此前 `五一` 的麻黄汤证完全不在 Top 10，现已位于 Top 3。严格 Top 1 为 `14/18`，较基线 `13/18` 只提升 1 题：`四七`、`五一`、`一百零五`仍分别排在 Top 2、Top 3、Top 2，说明候选召回提升并未消除排序问题。
+- 该对照同时把块大小从 `1000` 调为 `500`、重叠从 `150` 调为 `75`（比例仍为 15%），因此只能证明 `500/75` 这一**分块配置**优于基线，不能单独归因于“块更小”或“重叠更少”。
+- 用户已完成 `shanghan_solar_middle_500` 的 5 题 Top 10 诊断，Recall@10 为 `5/5`；相较默认配置的 `4/5`，新增找回的是 `五一`（现为第 3）。`五二` 仍为第 9，与默认配置相同；它已进入候选集但首位被“衄家”相关的九四条占据，属于明确排序问题，而非新的切分无法召回。其 Top 3 的相邻 `五一` 含有“衄乃解”这一可回答证据，但这不等同于命中人工标注的目标条文。
+- 下一轮继续保持文档、Embedding、题集与 Chroma 持久化路径不变，建立独立集合 `shanghan_solar_middle_500_150`，使用 `chunk_size=500`、`chunk_overlap=150`。它相对 `1000/150` 只改变块大小，可以检验本轮收益是否主要由缩短块造成；先运行完整 18 题 Recall@3，只有结果值得比较时再运行 5 题 Top 10 诊断。在这之前不引入 BM25、MQE 或重排。
+- 用户已完成 `shanghan_solar_middle_500_150` 的完整 18 题评测：检索输出的最大块编号为 255，即 256 块；Recall@3 仍为 `17/18`（94.4%），严格 Top 1 仍为 `14/18`。它相对 `1000/150` 保持同样的 150 字符重叠，只改变块大小，且复现了 `500/75` 的提升，因此现有证据支持“将块大小降至 500”是这次 Recall@3 改善的主要原因。唯一 Recall@3 MISS 仍为 `五二`，其余三个非首位题仍是 `四七`（第 2）、`五一`（第 3）、`一百零五`（第 2）。
+- 配置选择：`500/75` 与 `500/150` 的 Recall@3、严格 Top 1 和关键题排名相同，但前者只有 243 块、后者有 256 块；在当前文档与题集上，优先保留 `500/75` 作为后续混合检索对照集合，以减少约 5% 的向量条目和检索候选冗余。尚不把该值改为全项目默认值：它目前只在这一份 222 KB 文档上得到验证，54 KB 文档和其他来源还未做同样的回归比较。
+- 分块实验到此结束。下一项若继续优化，应以 `shanghan_solar_middle_500` 为固定索引，增加不调用聊天模型的 BM25 词法检索并与现有向量结果做离线对照，重点验证 `五二`（目标已在第 9）及 `四七`、`五一`、`一百零五` 的首位排序；不得直接将 BM25 接入问答工作流，必须先建立单独评测入口与基线对照。
+- 已新增 `tests/test_retrieval_evaluation.py`：用假检索器验证题集读取、命中/MISS 判定和 Recall@K 报告格式；用户已执行通过。
 
 建议先运行：
 
