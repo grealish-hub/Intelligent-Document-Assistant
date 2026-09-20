@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from app.bm25_retriever import ChineseBM25Retriever
-from app.hybrid_retriever import HybridRRFRetriever
 from app.models import get_embeddings
-from app.rag import DocumentRAG
-from app.retrieval_evaluation import (
+from app.retrieval.retrievers import (
+    ChromaVectorRetriever,
+    ChineseBM25Retriever,
+    HybridRRFRetriever,
+)
+from app.retrieval import (
     evaluate_retrieval,
     format_retrieval_evaluation,
     load_retrieval_evaluation_cases,
@@ -42,14 +44,14 @@ def main() -> None:
     """加载同一集合的两路候选并评测，不写入 Chroma 或 SQLite。"""
     arguments = parse_arguments()
     cases = load_retrieval_evaluation_cases(arguments.benchmark_path)
-    rag = DocumentRAG(
+    vector_retriever = ChromaVectorRetriever(
         get_embeddings(),
         persist_directory=arguments.persist_directory,
         collection_name=arguments.collection_name,
     )
-    bm25_retriever = ChineseBM25Retriever(rag.load_indexed_chunks())
+    bm25_retriever = ChineseBM25Retriever(vector_retriever.load_indexed_chunks())
     retriever = HybridRRFRetriever(
-        rag,
+        vector_retriever,
         bm25_retriever,
         per_source_k=arguments.per_source_k,
         rrf_k=arguments.rrf_k,

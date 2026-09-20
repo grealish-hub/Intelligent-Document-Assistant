@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from langchain_core.documents import Document
 
-from app.retrieval_evaluation import (
+from app.retrieval import (
     RetrievalEvaluationCase,
     evaluate_retrieval,
     format_retrieval_evaluation,

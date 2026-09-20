@@ -3,20 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Protocol
 
 from langchain_core.documents import Document
 
-
-class ScoredRetriever(Protocol):
-    """混合检索需要的最小候选读取接口。"""
-
-    def retrieve_with_scores(
-        self,
-        question: str,
-        *,
-        k: int,
-    ) -> list[tuple[Document, float]]: ...
+from app.retrieval.retrievers.base import ScoredDocumentRetriever
 
 
 @dataclass
@@ -33,8 +23,8 @@ class HybridRRFRetriever:
 
     def __init__(
         self,
-        vector_retriever: ScoredRetriever,
-        bm25_retriever: ScoredRetriever,
+        vector_retriever: ScoredDocumentRetriever,
+        bm25_retriever: ScoredDocumentRetriever,
         *,
         per_source_k: int = 10, # 每路检索各自返回的候选数
         rrf_k: int = 60, # RRF 平滑常数

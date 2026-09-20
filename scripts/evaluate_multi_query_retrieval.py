@@ -8,14 +8,14 @@ from pathlib import Path
 from langchain_core.documents import Document
 
 from app.models import get_chat_model, get_embeddings
-from app.multi_query_retriever import MultiQueryRetriever
-from app.query_expansion import MultiQueryExpander
-from app.rag import DocumentRAG
-from app.retrieval_evaluation import (
+from app.retrieval import (
+    MultiQueryExpander,
+    MultiQueryRetriever,
     evaluate_retrieval,
     format_retrieval_evaluation,
     load_retrieval_evaluation_cases,
 )
+from app.retrieval.retrievers import ChromaVectorRetriever
 
 
 class RRFEvaluationRetriever:
@@ -73,13 +73,13 @@ def main() -> None:
     """执行真实 MQE 与 RRF 检索；不写入 Chroma 或 SQLite。"""
     arguments = parse_arguments()
     cases = load_retrieval_evaluation_cases(arguments.benchmark_path)
-    rag = DocumentRAG(
+    vector_retriever = ChromaVectorRetriever(
         get_embeddings(),
         persist_directory=arguments.persist_directory,
         collection_name=arguments.collection_name,
     )
     retriever = MultiQueryRetriever(
-        rag,
+        vector_retriever,
         MultiQueryExpander(get_chat_model(), query_count=arguments.query_count),
         per_query_k=arguments.per_query_k,
     )

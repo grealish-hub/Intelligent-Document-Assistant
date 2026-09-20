@@ -8,7 +8,12 @@ import json
 from pathlib import Path
 from typing import Sequence
 
-from app.memory import LearningNote, LearningProgress, QuestionAnswerEpisode, SemanticConcept
+from app.memory.models import (
+    LearningNote,
+    LearningProgress,
+    QuestionAnswerEpisode,
+    SemanticConcept,
+)
 
 
 @dataclass(frozen=True, slots=True)

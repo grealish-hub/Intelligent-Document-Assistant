@@ -11,7 +11,7 @@ from app.application import (
     LearningAppConfig,
     create_document_indexing_service,
 )
-from app.document_processor import MarkdownChunkConfig
+from app.documents import MarkdownChunkConfig
 
 
 def main() -> None:
@@ -31,7 +31,11 @@ def main() -> None:
             return_value=sentinel.learning_service,
         ) as create_learning_service,
         patch.object(application, "get_embeddings", return_value=sentinel.embeddings),
-        patch.object(application, "DocumentRAG", return_value=sentinel.rag) as rag_class,
+        patch.object(
+            application,
+            "ChromaVectorRetriever",
+            return_value=sentinel.vector_retriever,
+        ) as vector_retriever_class,
         patch.object(
             application,
             "DocumentProcessor",
@@ -49,7 +53,7 @@ def main() -> None:
     create_learning_service.assert_called_once_with(
         LearningAppConfig(config.memory_database_path)
     )
-    rag_class.assert_called_once_with(
+    vector_retriever_class.assert_called_once_with(
         sentinel.embeddings,
         persist_directory="data/chroma_controlled",
         collection_name="controlled_chunks",
@@ -59,7 +63,7 @@ def main() -> None:
     )
     indexing_service_class.assert_called_once_with(
         sentinel.processor,
-        sentinel.rag,
+        sentinel.vector_retriever,
         sentinel.learning_service,
     )
 

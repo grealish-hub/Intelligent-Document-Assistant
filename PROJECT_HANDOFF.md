@@ -109,7 +109,7 @@ LangChain 组件
 - `scripts/evaluate_multi_query_retrieval.py` 新增真实 MQE + RRF 评测入口：读取题集和已有 Chroma 集合，调用 DeepSeek 生成扩展查询，展示 RRF Top-K、Recall@K 与每题生成的查询；不写入 Chroma 或 SQLite，待用户执行。
 - 曾使用独立手工脚本验证查询扩展和 MQE 候选结果；由于该优化路线已暂停，脚本已清理，历史实验结论保留在本文档。
 
-### `app/memory.py`
+### `app/memory/`
 
 - 已定义不可变的 `EpisodeCitation` 和 `QuestionAnswerEpisode`，表示回答引用快照与一次完整问答事件。
 - 已实现 `MemoryStore`，集中管理 SQLite 路径、连接配置、事务和连接释放。
@@ -125,13 +125,13 @@ LangChain 组件
 - `initialize()` 会创建独立的 `learning_notes` 表；`save_note()` 写入笔记，`list_recent_notes()` 可按时间倒序读取全部笔记，或按指定文档 ID 筛选。用户已执行离线测试验证。
 - 已新增不可变的 `LearningProgress`，汇总已保存感知文档、问答情景、学习笔记和语义概念的数量；`get_learning_progress()` 使用独立聚合查询生成只读快照。用户确认继续下一项，按约定视为已完成离线验证。
 
-### `app/learning_support.py`
+### `app/learning/support.py`
 
 - 已新增不可变的 `LearningSuggestion`，使用标题、产生原因和可执行下一步表达建议。
 - `build_learning_suggestions()` 是不访问数据库和模型的纯函数：根据 `LearningProgress` 识别文档、问答、笔记、概念四个学习环节中尚未形成记录的部分；基础闭环完整时建议复习。当前代码待用户执行离线测试验证。
 - 已新增 `write_learning_report()`：接收进度快照，生成包含格式版本、UTC 生成时间、统计数量和建议的 UTF-8 JSON 文件。报告版本已升级为 2，可受限导出最近笔记、问答情景和概念记录；每类记录由 `record_limit` 再次截断。当前代码待用户执行离线测试验证。
 
-### `app/learning_service.py`
+### `app/learning/service.py`
 
 - 已新增 `LearningService` 作为学习支持应用服务：组合 `MemoryStore`、建议规则和报告导出，提供初始化、记录笔记、读取最近笔记、进度、建议与导出报告的统一入口。
 - 服务不保存独立状态，也不包含检索、模型或界面逻辑；报告导出会先以相同 `record_limit` 读取三类最近记录，再交由报告函数进行二次截断。当前代码待用户执行离线测试验证。
@@ -470,6 +470,35 @@ python -m scripts.evaluate_retrieval .\data\evaluations\ali_interview_retrieval.
 - 命令行入口已统一移入 `scripts/`，以 `python -m scripts.<入口>` 运行；`web.py` 保留在根目录作为唯一的 Gradio 启动入口。
 - 已删除与当前产品页面无关、只展示 Gradio 控件的旧 `demo.py`。旧 PDF 检查入口保留在 `scripts/inspect_document.py`，便于项目整体复测时使用。
 - 新增 `README.md` 说明结构与常用运行命令。业务模块与数据目录保持为 `app/`、`data/`，不改变现有功能的导入边界。
+
+### 检索器术语与目录重构（2026-09-20，已完成回归）
+
+- 用户已完成首次真实回答验收：`tests.test_answer_evaluation` 通过；在 `shanghan_solar_middle_500` 的 5 题诊断集、`Top-K=3`、6000 字符上下文下，BM25 与默认双路 RRF 都生成了与目标条文一致的回答，且引用包含目标章节。此结论仅代表当前诊断集的完整“检索 → 上下文 → 生成”链路可用，不等同于医疗建议或跨文档泛化结论。
+- 术语已明确：**RAG 是完整的检索增强生成流程**，由 `app/workflow.py` 的 `build_rag_graph()` 编排；向量、BM25、混合 RRF 是三种可替换的检索器实现，均通过 `retrieve(question, k)` 接入同一工作流。
+- 新增 `app/retrievers/`：`base.py` 定义 `DocumentRetriever` 与带分数的 `ScoredDocumentRetriever` 协议；`chroma.py` 定义 `ChromaVectorRetriever`、索引摘要和删除结果；`bm25.py` 与 `hybrid.py` 分别承载 BM25 和双路 RRF 实现；`__init__.py` 作为统一导入入口。
+- 原 `DocumentRAG` 已更名为 `ChromaVectorRetriever`，以说明它的实际职责是 Chroma 向量索引/检索，而不是完整 RAG。`app/application.py`、`app/indexing_service.py`、评测脚本和离线替身均已改为使用新名称；`DocumentIndexingService` 的注入字段同步由 `rag` 改为 `vector_retriever`。
+- `DocumentRetriever` 已从 `app/workflow.py` 移至 `app/retrievers/base.py`，使工作流与问答服务只依赖稳定的检索接口；`MultiQueryRetriever` 也改为显式依赖带分数的向量检索接口。
+- 用户已完成全部受影响离线回归测试。因项目内已无旧导入路径，`app/rag.py`、`app/bm25_retriever.py` 与 `app/hybrid_retriever.py` 三个兼容层已正式删除；后续代码只能从 `app.retrievers` 导入检索器。
+- 本轮只迁移模块、类型名称和依赖注入变量；没有修改 Chroma 集合、Embedding、BM25 参数、RRF 公式、Top-K、提示词、LangGraph 节点顺序、SQLite 或 Gradio 逻辑。
+
+### 领域目录整理：第一轮记忆与学习（2026-09-20，已完成回归）
+
+- `app/memory.py` 已拆为 `app/memory/` 包：`models.py` 只定义情景、概念、笔记、感知、进度和工作记忆轮次等不可变数据对象；`store.py` 只保留 `MemoryStore` 的 SQLite 建表、读写、序列化与进度统计；`working.py` 只保留会话内的 FIFO `WorkingMemory`。`app.memory` 作为新包的公开导入入口，不再是旧的单文件模块。
+- `app/learning_support.py` 与 `app/learning_service.py` 已迁入 `app/learning/support.py` 和 `app/learning/service.py`；前者负责无状态建议规则和报告导出，后者负责组合 `MemoryStore` 与学习用例。`app.learning` 是学习领域的公开导入入口。
+- 应用组装、索引服务、Gradio 适配、学习命令行和相关离线测试均已改为从新包导入；记忆和学习的数据库表、JSON 格式、公开类名及业务规则未修改。用户已完成受影响离线回归，可以进入第二轮文档与检索目录整理。
+
+### 领域目录整理：第二轮文档与检索（2026-09-20，已完成回归）
+
+- `app/document_processor.py` 与 `app/indexing_service.py` 已迁入 `app/documents/`：`processor.py` 保留 Markdown/PDF 文本处理与分块配置，`indexing_service.py` 保留索引、文档目录和删除的应用服务；`app.documents` 是这两个职责的唯一公开导入入口。
+- 原本分散在根目录的检索评测、查询扩展和多查询检索已迁入 `app/retrieval/` 下的 `evaluation.py`、`query_expansion.py`、`multi_query.py`。`app.retrieval` 统一导出它们的公共类型和函数。
+- 三种可插拔检索器已由 `app/retrievers/` 迁入 `app/retrieval/retrievers/`：`base.py` 定义协议，`chroma.py`、`bm25.py`、`hybrid.py` 分别提供向量、BM25 和双路 RRF 实现。原目录及其中缓存已删除，不保留兼容转发模块。
+- 应用组装、索引服务、工作流、问答服务、Gradio 适配、回答评测、命令行脚本和所有受影响离线测试均已改为使用新路径；本轮没有变更分块参数、Chroma 集合、Embedding、BM25 参数、RRF 公式、Top-K、提示词、LangGraph 节点顺序、SQLite 或 Gradio 业务逻辑。用户已完成受影响离线回归，可以进入第三轮问答与界面目录整理。
+
+### 领域目录整理：第三轮问答与界面（2026-09-20，代码待用户回归）
+
+- `app/workflow.py`、`app/question_service.py` 与 `app/answer_evaluation.py` 已分别迁入 `app/qa/workflow.py`、`app/qa/service.py` 与 `app/qa/evaluation.py`。它们对应“RAG 图编排”“问答服务调用边界”“无记忆回答验收”三层职责；`app.qa` 统一导出它们的公共类型、构造函数和评测函数。
+- `app/web.py` 的 Gradio 会话管理、上传、问答和学习中心事件适配已迁入 `app/ui/web.py`。根目录 `web.py` 不再包含页面实现，只保留导入 `create_demo()` 并启动 Gradio 的唯一入口，因此原有启动命令 `python web.py` 保持不变。
+- 应用组装、问答脚本、回答验收脚本和所有受影响离线测试均改为新路径；原根目录模块已删除，不保留兼容转发层。本轮没有修改检索器选择、分块配置、模型、提示词、LangGraph 节点、SQLite 读写、Gradio 组件或事件绑定逻辑。
 
 ## 10. 教学与修改方式
 

@@ -5,12 +5,12 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from app.rag import DocumentRAG
-from app.retrieval_evaluation import (
+from app.retrieval import (
     evaluate_retrieval,
     format_retrieval_evaluation,
     load_retrieval_evaluation_cases,
 )
+from app.retrieval.retrievers import ChromaVectorRetriever
 from app.models import get_embeddings
 
 
@@ -40,12 +40,12 @@ def main() -> None:
     """创建真实 Embedding/Chroma 后执行纯检索评测，不调用聊天模型。"""
     arguments = parse_arguments()
     cases = load_retrieval_evaluation_cases(arguments.benchmark_path)
-    rag = DocumentRAG(
+    vector_retriever = ChromaVectorRetriever(
         get_embeddings(),
         persist_directory=arguments.persist_directory,
         collection_name=arguments.collection_name,
     )
-    results = evaluate_retrieval(rag, cases, k=arguments.k)
+    results = evaluate_retrieval(vector_retriever, cases, k=arguments.k)
     print(format_retrieval_evaluation(results))
 
 

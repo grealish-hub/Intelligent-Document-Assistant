@@ -7,11 +7,10 @@ from pathlib import Path
 
 from app.memory import MemoryStore, WorkingMemory
 from app.models import get_chat_model, get_embeddings
-from app.document_processor import DocumentProcessor, MarkdownChunkConfig
-from app.indexing_service import DocumentIndexingService
-from app.learning_service import LearningService
-from app.question_service import QuestionAnswerService
-from app.rag import DocumentRAG
+from app.documents import DocumentIndexingService, DocumentProcessor, MarkdownChunkConfig
+from app.learning import LearningService
+from app.qa.service import QuestionAnswerService
+from app.retrieval.retrievers import ChromaVectorRetriever
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +85,7 @@ def create_document_indexing_service(
     learning_service = create_learning_service(
         LearningAppConfig(config.memory_database_path)
     )
-    rag = DocumentRAG(
+    vector_retriever = ChromaVectorRetriever(
         get_embeddings(),
         persist_directory=config.persist_directory,
         collection_name=config.collection_name,
@@ -97,14 +96,14 @@ def create_document_indexing_service(
             chunk_overlap=config.chunk_overlap,
         )
     )
-    return DocumentIndexingService(processor, rag, learning_service)
+    return DocumentIndexingService(processor, vector_retriever, learning_service)
 
 
 def list_document_collection_names(
     persist_directory: str | Path = "data/chroma",
 ) -> list[str]:
     """读取已有集合名，供界面选择；不初始化 Embedding 或创建集合。"""
-    return DocumentRAG.list_collection_names(persist_directory)
+    return ChromaVectorRetriever.list_collection_names(persist_directory)
 
 
 def create_question_answer_service(
@@ -133,7 +132,7 @@ def create_question_answer_service(
     memory_store = MemoryStore(config.memory_database_path)
     memory_store.initialize()
 
-    rag = DocumentRAG(
+    vector_retriever = ChromaVectorRetriever(
         get_embeddings(),
         persist_directory=config.persist_directory,
         collection_name=config.collection_name,
@@ -141,7 +140,7 @@ def create_question_answer_service(
     working_memory = WorkingMemory(max_turns=config.working_memory_max_turns)
 
     return QuestionAnswerService(
-        rag,
+        vector_retriever,
         get_chat_model(),
         retrieve_k=config.retrieve_k,
         max_context_characters=config.max_context_characters,

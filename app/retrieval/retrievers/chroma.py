@@ -1,8 +1,4 @@
-"""最小 RAG 服务：文本块建库与相似度检索。
-
-本阶段刻意不包含 LLM 生成或 LangGraph。先确认“文档块能被正确索引和找到”，
-之后再把检索和回答分别封装成工作流节点。
-"""
+"""基于本地 Chroma 的向量索引与向量检索实现。"""
 
 from __future__ import annotations
 
@@ -34,8 +30,8 @@ class DeletedIndexedDocument:
     source_paths: tuple[Path, ...]
 
 
-class DocumentRAG:
-    """管理本地 Chroma 向量库中的文档文本块。"""
+class ChromaVectorRetriever:
+    """管理本地 Chroma 文本块，并提供向量检索与索引管理能力。"""
 
     def __init__(
         self,
@@ -210,5 +206,5 @@ class DocumentRAG:
         )
 
     def as_retriever(self, k: int = 5) -> VectorStoreRetriever:
-        """提供 LangChain 标准 Retriever，供下一阶段的问答链/图节点使用。"""
+        """提供 LangChain 标准 Retriever，供需要其接口的调用方使用。"""
         return self.vector_store.as_retriever(search_kwargs={"k": k})

@@ -7,8 +7,8 @@ from tempfile import TemporaryDirectory
 
 from langchain_core.documents import Document
 
-from app.document_processor import DocumentProcessor, MarkdownChunkConfig
-from app.rag import DocumentRAG
+from app.documents import DocumentProcessor, MarkdownChunkConfig
+from app.retrieval.retrievers import ChromaVectorRetriever
 
 
 class RecordingVectorStore:
@@ -89,9 +89,9 @@ Transformer 是一种序列建模架构。
         )
 
         recording_store = RecordingVectorStore()
-        rag = object.__new__(DocumentRAG)
-        rag.vector_store = recording_store
-        indexed_count = rag.index_documents(heading_chunks)
+        vector_retriever = object.__new__(ChromaVectorRetriever)
+        vector_retriever.vector_store = recording_store
+        indexed_count = vector_retriever.index_documents(heading_chunks)
         document_id = heading_chunks[0].metadata["document_id"]
         assert indexed_count == len(heading_chunks)
         assert recording_store.deleted_filters == [{"document_id": document_id}]

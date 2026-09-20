@@ -10,12 +10,12 @@ from app.application import (
     LearningAppConfig,
     QuestionAnswerAppConfig,
 )
-from app.indexing_service import DocumentDeletionResult
-from app.learning_support import LearningSuggestion
+from app.documents import DocumentDeletionResult
+from app.learning import LearningSuggestion
 from app.memory import LearningNote, LearningProgress, SemanticConcept
-from app.question_service import AnswerCitation, QuestionAnswerResult
-from app.rag import IndexedDocument
-from app.web import (
+from app.qa.service import AnswerCitation, QuestionAnswerResult
+from app.retrieval.retrievers import IndexedDocument
+from app.ui.web import (
     SessionQuestionAnswerServices,
     ask_in_session,
     build_web_config,

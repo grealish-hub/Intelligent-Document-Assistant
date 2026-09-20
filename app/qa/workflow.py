@@ -18,6 +18,9 @@ from app.memory import (
     WorkingMemory,
     WorkingMemoryTurn,
 )
+from app.retrieval.retrievers.base import DocumentRetriever
+
+
 class Citation(TypedDict):
     """回答中一条可展示的文档引用。"""
 
@@ -35,12 +38,6 @@ class RAGState(TypedDict):
     answer: NotRequired[str]
     citations: NotRequired[list[Citation]]
     episode_id: NotRequired[int]
-
-
-class DocumentRetriever(Protocol):
-    """问答工作流所需的最小检索接口。"""
-
-    def retrieve(self, question: str, k: int = 5) -> list[Document]: ...
 
 
 class _RetrieveNode(Protocol):

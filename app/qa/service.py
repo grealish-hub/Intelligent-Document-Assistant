@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from langchain_core.language_models import BaseChatModel
 
 from app.memory import MemoryStore, WorkingMemory
-from app.workflow import DocumentRetriever, build_rag_graph
+from app.retrieval.retrievers.base import DocumentRetriever
+from app.qa.workflow import build_rag_graph
 
 
 @dataclass(frozen=True, slots=True)

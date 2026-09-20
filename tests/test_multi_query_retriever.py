@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from langchain_core.documents import Document
 
-from app.multi_query_retriever import MultiQueryRetriever
+from app.retrieval import MultiQueryRetriever
 
 
 class FakeExpander:
@@ -15,7 +15,7 @@ class FakeExpander:
         return ["改写问题一", "改写问题二"]
 
 
-class FakeRAG:
+class FakeScoredVectorRetriever:
     """按查询返回固定排名的候选，不访问 Chroma 或 Embedding。"""
 
     def __init__(self) -> None:
@@ -40,7 +40,11 @@ class FakeRAG:
 
 def main() -> None:
     """验证多次被不同查询召回的目标会因 RRF 排到首位。"""
-    retriever = MultiQueryRetriever(FakeRAG(), FakeExpander(), per_query_k=2)  # type: ignore[arg-type]
+    retriever = MultiQueryRetriever(
+        FakeScoredVectorRetriever(),
+        FakeExpander(),
+        per_query_k=2,
+    )  # type: ignore[arg-type]
     expanded_queries, candidates = retriever.retrieve_with_rrf_details(
         "原始问题",
         final_k=4,

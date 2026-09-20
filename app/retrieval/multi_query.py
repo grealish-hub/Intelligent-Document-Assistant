@@ -4,8 +4,8 @@ from dataclasses import dataclass, field
 
 from langchain_core.documents import Document
 
-from app.query_expansion import MultiQueryExpander
-from app.rag import DocumentRAG
+from app.retrieval.query_expansion import MultiQueryExpander
+from app.retrieval.retrievers.base import ScoredDocumentRetriever
 
 
 @dataclass
@@ -23,7 +23,7 @@ class MultiQueryRetriever:
 
     def __init__(
         self,
-        rag: DocumentRAG,
+        vector_retriever: ScoredDocumentRetriever,
         expander: MultiQueryExpander,
         per_query_k: int = 10,
     ) -> None:
@@ -31,14 +31,14 @@ class MultiQueryRetriever:
         初始化多查询检索器。
 
         Args:
-            rag: 文档 RAG 实例，用于执行向量检索。
+            vector_retriever: 向量检索器，用于执行向量检索。
             expander: 查询扩展器，用于将原始问题扩展为多个检索查询。
             per_query_k: 每个查询返回的候选文本块数量，默认为 10。
         """
         if per_query_k < 1:
             raise ValueError("per_query_k 必须大于 0。")
 
-        self.rag = rag
+        self._vector_retriever = vector_retriever
         self.expander = expander
         self.per_query_k = per_query_k
 
@@ -81,7 +81,7 @@ class MultiQueryRetriever:
         ] = {}
 
         for query in all_queries:
-            results = self.rag.retrieve_with_scores(
+            results = self._vector_retriever.retrieve_with_scores(
                 query,
                 k=self.per_query_k,
             )
@@ -146,7 +146,10 @@ class MultiQueryRetriever:
 
         # 进行向量检索
         for query in (question, *expanded_queries):
-            results = self.rag.retrieve_with_scores(query, k=self.per_query_k)
+            results = self._vector_retriever.retrieve_with_scores(
+                query,
+                k=self.per_query_k,
+            )
             for rank, (document, distance) in enumerate(results, start=1):
                 document_id = document.metadata.get("document_id")
                 chunk_index = document.metadata.get("chunk_index")

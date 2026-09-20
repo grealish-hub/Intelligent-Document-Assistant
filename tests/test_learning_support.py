@@ -7,12 +7,12 @@ from tempfile import TemporaryDirectory
 
 from langchain_core.documents import Document
 
-from app.learning_support import (
+from app.learning import (
+    LearningService,
     LearningSuggestion,
     build_learning_suggestions,
     write_learning_report,
 )
-from app.learning_service import LearningService
 from app.memory import (
     EpisodeCitation,
     LearningNote,

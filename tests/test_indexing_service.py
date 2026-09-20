@@ -8,9 +8,9 @@ from tempfile import TemporaryDirectory
 
 from langchain_core.documents import Document
 
-from app.indexing_service import DocumentIndexingService
+from app.documents import DocumentIndexingService
 from app.memory import DocumentPerception, LearningProgress
-from app.rag import DeletedIndexedDocument, IndexedDocument
+from app.retrieval.retrievers import DeletedIndexedDocument, IndexedDocument
 
 
 class FakeProcessor:
@@ -31,7 +31,7 @@ class FakeProcessor:
         return self.documents
 
 
-class FakeRAG:
+class FakeVectorRetriever:
     """记录写入内容，不创建真实向量库。"""
 
     def __init__(self) -> None:
@@ -108,9 +108,13 @@ def main() -> None:
         )
         progress = LearningProgress(1, 2, 3, 4)
         processor = FakeProcessor(documents)
-        rag = FakeRAG()
+        vector_retriever = FakeVectorRetriever()
         learning_service = FakeLearningService(perception, progress)
-        service = DocumentIndexingService(processor, rag, learning_service)  # type: ignore[arg-type]
+        service = DocumentIndexingService(
+            processor,
+            vector_retriever,
+            learning_service,
+        )  # type: ignore[arg-type]
 
         result = service.index_markdown(markdown_path)
         assert result.document_id == "doc_test"
@@ -123,7 +127,7 @@ def main() -> None:
         assert result.memory_warning is None
         assert processor.last_path == markdown_path
         assert processor.last_use_headings is True
-        assert rag.indexed_documents == documents
+        assert vector_retriever.indexed_documents == documents
         assert learning_service.recorded_documents == documents
         assert learning_service.recorded_path == markdown_path
         assert service.retrieve_with_scores("树化阈值", k=1)[0][1] == 0.12
@@ -163,7 +167,7 @@ def main() -> None:
 
         warning_service = DocumentIndexingService(
             processor,
-            rag,
+            vector_retriever,
             FailingLearningService(perception, progress),  # type: ignore[arg-type]
         )
         warning_result = warning_service.index_markdown(markdown_path)

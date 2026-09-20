@@ -13,10 +13,10 @@ from app.application import (
     LearningAppConfig,
     QuestionAnswerAppConfig,
 )
-from app.indexing_service import DocumentIndexingResult, DocumentIndexingService
-from app.learning_service import LearningService
-from app.rag import IndexedDocument
-from app.question_service import QuestionAnswerResult, QuestionAnswerService
+from app.documents import DocumentIndexingResult, DocumentIndexingService
+from app.learning import LearningService
+from app.retrieval.retrievers import IndexedDocument
+from app.qa.service import QuestionAnswerResult, QuestionAnswerService
 
 
 @dataclass(slots=True)

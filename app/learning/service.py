@@ -8,12 +8,16 @@ import re
 from typing import Sequence
 
 from langchain_core.documents import Document
-from app.learning_support import LearningSuggestion, build_learning_suggestions, write_learning_report
-from app.memory import (
+from app.learning.support import (
+    LearningSuggestion,
+    build_learning_suggestions,
+    write_learning_report,
+)
+from app.memory import MemoryStore
+from app.memory.models import (
     DocumentPerception,
     LearningNote,
     LearningProgress,
-    MemoryStore,
     SemanticConcept,
 )
 

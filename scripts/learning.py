@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from app.learning_service import LearningService
+from app.learning import LearningService
 from app.memory import MemoryStore
 
 

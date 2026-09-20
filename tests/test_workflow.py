@@ -16,15 +16,15 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from app.memory import MemoryStore, WorkingMemory, WorkingMemoryTurn
 from app.application import QuestionAnswerAppConfig, create_question_answer_service
-from app.question_service import AnswerCitation, QuestionAnswerService,QuestionAnswerResult
-from app.rag import DocumentRAG
-from app.workflow import (
+from app.qa.service import AnswerCitation, QuestionAnswerResult, QuestionAnswerService
+from app.retrieval.retrievers import ChromaVectorRetriever
+from app.qa.workflow import (
     build_rag_graph,
     build_working_memory_context,
     create_generate_node,
 )
 
-class FakeDocumentRAG(DocumentRAG):
+class FakeVectorRetriever(ChromaVectorRetriever):
     """返回固定文档并记录检索参数的测试替身。"""
 
     def __init__(self, documents: list[Document]) -> None:
@@ -69,7 +69,7 @@ def main() -> None:
         ),
     ]
 
-    rag = FakeDocumentRAG(documents)
+    vector_retriever = FakeVectorRetriever(documents)
     chat_model = FakeListChatModel(
         responses=["不同注意力头可以并行关注不同类型的关系。[资料1][资料2]"]
     )
@@ -78,7 +78,7 @@ def main() -> None:
         memory_store.initialize()
         working_memory = WorkingMemory(max_turns=1)
         graph = build_rag_graph(
-            rag,
+            vector_retriever,
             chat_model,
             retrieve_k=2,
             max_context_characters=1000,
@@ -89,8 +89,8 @@ def main() -> None:
         result = graph.invoke({"question": question})
         episodes = memory_store.list_recent_episodes()
 
-        assert rag.last_question == question
-        assert rag.last_k == 2
+        assert vector_retriever.last_question == question
+        assert vector_retriever.last_k == 2
         assert result["documents"] == documents
         assert "[资料1]" in result["context"]
         assert "[资料2]" in result["context"]
@@ -129,7 +129,7 @@ def main() -> None:
         assert working_turns[0].answer == follow_up_result["answer"]
 
     stateless_graph = build_rag_graph(
-        rag,
+        vector_retriever,
         FakeListChatModel(responses=["无记忆模式回答。[资料1]"]),
         retrieve_k=1,
         max_context_characters=1000,
@@ -140,7 +140,7 @@ def main() -> None:
 
     working_only_memory = WorkingMemory()
     working_only_graph = build_rag_graph(
-        rag,
+        vector_retriever,
         FakeListChatModel(responses=["仅工作记忆模式回答。[资料1]"]),
         retrieve_k=1,
         max_context_characters=1000,
@@ -238,7 +238,7 @@ def test_question_answer_service(documents: list[Document]) -> None:
         memory_store.initialize()
         working_memory = WorkingMemory(max_turns=2)
         service = QuestionAnswerService(
-            FakeDocumentRAG(documents),
+            FakeVectorRetriever(documents),
             FakeListChatModel(
                 responses=[
                     "多头注意力可以关注不同关系。[资料1]",
@@ -295,7 +295,7 @@ def test_question_answer_application_factory() -> None:
     )
     fake_embeddings = object()
     fake_chat_model = object()
-    fake_rag = MagicMock()
+    fake_vector_retriever = MagicMock()
     fake_memory_store = MagicMock()
     fake_working_memory = MagicMock()
     fake_service = MagicMock()
@@ -303,7 +303,10 @@ def test_question_answer_application_factory() -> None:
     with (
         patch("app.application.get_embeddings", return_value=fake_embeddings),
         patch("app.application.get_chat_model", return_value=fake_chat_model),
-        patch("app.application.DocumentRAG", return_value=fake_rag) as rag_class,
+        patch(
+            "app.application.ChromaVectorRetriever",
+            return_value=fake_vector_retriever,
+        ) as vector_retriever_class,
         patch("app.application.MemoryStore", return_value=fake_memory_store) as store_class,
         patch(
             "app.application.WorkingMemory",
@@ -319,14 +322,14 @@ def test_question_answer_application_factory() -> None:
     assert service is fake_service
     store_class.assert_called_once_with(config.memory_database_path)
     fake_memory_store.initialize.assert_called_once_with()
-    rag_class.assert_called_once_with(
+    vector_retriever_class.assert_called_once_with(
         fake_embeddings,
         persist_directory="temporary/chroma",
         collection_name="temporary_documents",
     )
     working_memory_class.assert_called_once_with(max_turns=4)
     service_class.assert_called_once_with(
-        fake_rag,
+        fake_vector_retriever,
         fake_chat_model,
         retrieve_k=2,
         max_context_characters=800,

@@ -9,10 +9,14 @@ import sqlite3
 
 from langchain_core.documents import Document
 
-from app.document_processor import DocumentProcessor
-from app.learning_service import LearningService
+from app.documents.processor import DocumentProcessor
+from app.learning import LearningService
 from app.memory import DocumentPerception, LearningProgress
-from app.rag import DeletedIndexedDocument, DocumentRAG, IndexedDocument
+from app.retrieval.retrievers import (
+    ChromaVectorRetriever,
+    DeletedIndexedDocument,
+    IndexedDocument,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,12 +50,12 @@ class DocumentIndexingService:
     def __init__(
         self,
         processor: DocumentProcessor,
-        rag: DocumentRAG,
+        vector_retriever: ChromaVectorRetriever,
         learning_service: LearningService,
     ) -> None:
         """注入各层已经配置好的依赖，避免在服务中读取环境变量。"""
         self._processor = processor
-        self._rag = rag
+        self._vector_retriever = vector_retriever
         self._learning_service = learning_service
 
     def index_markdown(
@@ -71,7 +75,7 @@ class DocumentIndexingService:
             use_markdown_headings=use_markdown_headings,
         )
         metadata = _get_shared_metadata(documents)
-        indexed_count = self._rag.index_documents(documents)
+        indexed_count = self._vector_retriever.index_documents(documents)
         if indexed_count != len(documents):
             raise RuntimeError("向量库返回的索引数量与待写入文本块数量不一致。")
 
@@ -143,11 +147,11 @@ class DocumentIndexingService:
         k: int = 3,
     ) -> list[tuple[Document, float]]:
         """为命令行验收保留底层索引的只读检索能力。"""
-        return self._rag.retrieve_with_scores(question, k=k)
+        return self._vector_retriever.retrieve_with_scores(question, k=k)
 
     def list_indexed_documents(self) -> list[IndexedDocument]:
         """读取当前集合的文档目录，不访问学习记录或模型。"""
-        return self._rag.list_indexed_documents()
+        return self._vector_retriever.list_indexed_documents()
 
     def delete_document(
         self,
@@ -160,7 +164,7 @@ class DocumentIndexingService:
         仅清理由 ``stage_uploaded_markdown`` 创建、且目录名与 document_id
         一致的文件；其他本地 Markdown 只删索引，不触碰原文件。
         """
-        deleted = self._rag.delete_document(document_id)
+        deleted = self._vector_retriever.delete_document(document_id)
         deleted_paths: list[Path] = []
         warnings: list[str] = []
         for source_path in deleted.source_paths:

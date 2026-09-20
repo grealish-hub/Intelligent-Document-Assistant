@@ -6,7 +6,7 @@ import argparse
 from pathlib import Path
 
 from app.application import QuestionAnswerAppConfig, create_question_answer_service
-from app.question_service import QuestionAnswerResult
+from app.qa.service import QuestionAnswerResult
 
 
 def parse_arguments() -> argparse.Namespace:

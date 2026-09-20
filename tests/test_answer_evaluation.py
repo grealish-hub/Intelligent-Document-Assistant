@@ -5,8 +5,8 @@ from __future__ import annotations
 from langchain_core.documents import Document
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
-from app.answer_evaluation import evaluate_generated_answers, format_answer_evaluation
-from app.retrieval_evaluation import RetrievalEvaluationCase
+from app.qa.evaluation import evaluate_generated_answers, format_answer_evaluation
+from app.retrieval import RetrievalEvaluationCase
 
 
 class FakeRetriever:

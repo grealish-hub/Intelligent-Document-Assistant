@@ -6,8 +6,9 @@ from dataclasses import dataclass
 
 from langchain_core.language_models import BaseChatModel
 
-from app.retrieval_evaluation import RetrievalEvaluationCase
-from app.workflow import Citation, DocumentRetriever, build_rag_graph
+from app.retrieval import RetrievalEvaluationCase
+from app.retrieval.retrievers.base import DocumentRetriever
+from app.qa.workflow import Citation, build_rag_graph
 
 
 @dataclass(frozen=True, slots=True)

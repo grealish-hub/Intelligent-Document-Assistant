@@ -5,14 +5,13 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from app.bm25_retriever import ChineseBM25Retriever
 from app.models import get_embeddings
-from app.rag import DocumentRAG
-from app.retrieval_evaluation import (
+from app.retrieval import (
     evaluate_retrieval,
     format_retrieval_evaluation,
     load_retrieval_evaluation_cases,
 )
+from app.retrieval.retrievers import ChromaVectorRetriever, ChineseBM25Retriever
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -41,12 +40,12 @@ def main() -> None:
     """加载既有文本块后进行纯本地 BM25 评测，不修改 Chroma。"""
     arguments = parse_arguments()
     cases = load_retrieval_evaluation_cases(arguments.benchmark_path)
-    rag = DocumentRAG(
+    vector_retriever = ChromaVectorRetriever(
         get_embeddings(),
         persist_directory=arguments.persist_directory,
         collection_name=arguments.collection_name,
     )
-    retriever = ChineseBM25Retriever(rag.load_indexed_chunks())
+    retriever = ChineseBM25Retriever(vector_retriever.load_indexed_chunks())
     results = evaluate_retrieval(retriever, cases, k=arguments.k)
     print(f"BM25 文本块数：{retriever.document_count}")
     print("BM25 分词：中文单字与相邻双字；英文和数字连续词。")

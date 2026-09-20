@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from langchain_core.documents import Document
 
-from app.bm25_retriever import ChineseBM25Retriever, tokenize_chinese_text
-from app.rag import DocumentRAG
+from app.retrieval.retrievers import (
+    ChromaVectorRetriever,
+    ChineseBM25Retriever,
+    tokenize_chinese_text,
+)
 
 
 class FakeVectorStore:
@@ -28,9 +31,9 @@ class FakeVectorStore:
 def main() -> None:
     """验证只读加载、中文词项和 BM25 分数排序。"""
     vector_store = FakeVectorStore()
-    rag = object.__new__(DocumentRAG)
-    rag.vector_store = vector_store
-    loaded_chunks = rag.load_indexed_chunks()
+    vector_retriever = object.__new__(ChromaVectorRetriever)
+    vector_retriever.vector_store = vector_store
+    loaded_chunks = vector_retriever.load_indexed_chunks()
     assert vector_store.include == ["documents", "metadatas"]
     assert [chunk.metadata["chunk_index"] for chunk in loaded_chunks] == [0, 1]
 

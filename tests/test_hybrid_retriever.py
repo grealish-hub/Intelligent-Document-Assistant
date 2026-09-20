@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from langchain_core.documents import Document
 
-from app.hybrid_retriever import HybridRRFRetriever
+from app.retrieval.retrievers import HybridRRFRetriever
 
 
 class FakeRetriever:

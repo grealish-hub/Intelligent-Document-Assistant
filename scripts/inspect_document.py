@@ -9,7 +9,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from app.document_processor import DocumentProcessor
+from app.documents import DocumentProcessor
 
 
 def main() -> None:
