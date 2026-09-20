@@ -7,8 +7,7 @@ from dataclasses import dataclass
 from langchain_core.language_models import BaseChatModel
 
 from app.memory import MemoryStore, WorkingMemory
-from app.rag import DocumentRAG
-from app.workflow import build_rag_graph
+from app.workflow import DocumentRetriever, build_rag_graph
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,13 +33,13 @@ class QuestionAnswerService:
     """组合问答工作流，并向上层提供简洁的调用接口。
 
     该类不实现检索、提示词或记忆写入规则；这些职责仍分别属于
-    ``DocumentRAG`` 和 ``workflow``。它只负责在服务创建时组装一次图，
+    检索器和 ``workflow``。它只负责在服务创建时组装一次图，
     在每次提问时校验输入、执行图并转换输出边界。
     """
 
     def __init__(
         self,
-        rag: DocumentRAG,
+        retriever: DocumentRetriever,
         chat_model: BaseChatModel,
         *,
         retrieve_k: int = 5,
@@ -57,7 +56,7 @@ class QuestionAnswerService:
         """
         self._working_memory = working_memory
         self._graph = build_rag_graph(
-            rag,
+            retriever,
             chat_model,
             retrieve_k=retrieve_k,
             max_context_characters=max_context_characters,

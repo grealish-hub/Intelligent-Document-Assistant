@@ -122,6 +122,40 @@ class DocumentRAG:
         results = self.vector_store.similarity_search_with_score(question, k=k)
         return [(document, float(score)) for document, score in results]
 
+    def load_indexed_chunks(self) -> list[Document]:
+        """只读地取回当前集合的全部文本块，供本地词法检索建立索引。
+
+        该方法不执行向量查询，也不会写入或删除 Chroma 数据。返回时按稳定的
+        ``document_id`` 与 ``chunk_index`` 排序，避免 Chroma 内部返回顺序影响
+        BM25 分数相同候选的展示顺序。
+        """
+        result = self.vector_store.get(include=["documents", "metadatas"])
+        contents = result.get("documents") or []
+        metadatas = result.get("metadatas") or []
+        if len(contents) != len(metadatas):
+            raise RuntimeError("Chroma 返回的文本块与 metadata 数量不一致。")
+
+        chunks: list[Document] = []
+        for content, metadata in zip(contents, metadatas, strict=True):
+            if not isinstance(content, str):
+                raise RuntimeError("Chroma 返回了非文本类型的文档内容。")
+            if not isinstance(metadata, dict):
+                raise RuntimeError("Chroma 返回了无效的文档 metadata。")
+            chunks.append(Document(page_content=content, metadata=metadata))
+
+        def sort_key(document: Document) -> tuple[str, int, str]:
+            metadata = document.metadata
+            document_id = metadata.get("document_id")
+            chunk_index = metadata.get("chunk_index")
+            section_path = metadata.get("section_path")
+            return (
+                document_id if isinstance(document_id, str) else "",
+                chunk_index if type(chunk_index) is int else -1,
+                section_path if isinstance(section_path, str) else "",
+            )
+
+        return sorted(chunks, key=sort_key)
+
     def list_indexed_documents(self) -> list[IndexedDocument]:
         """按文档 ID 汇总当前集合中的文本块，供管理界面展示。
 

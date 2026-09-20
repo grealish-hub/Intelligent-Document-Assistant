@@ -18,9 +18,6 @@ from app.memory import (
     WorkingMemory,
     WorkingMemoryTurn,
 )
-from app.rag import DocumentRAG
-
-
 class Citation(TypedDict):
     """回答中一条可展示的文档引用。"""
 
@@ -38,6 +35,12 @@ class RAGState(TypedDict):
     answer: NotRequired[str]
     citations: NotRequired[list[Citation]]
     episode_id: NotRequired[int]
+
+
+class DocumentRetriever(Protocol):
+    """问答工作流所需的最小检索接口。"""
+
+    def retrieve(self, question: str, k: int = 5) -> list[Document]: ...
 
 
 class _RetrieveNode(Protocol):
@@ -195,13 +198,13 @@ def build_working_memory_context(
 
 
 def create_retrieve_node(
-    rag: DocumentRAG,
+    retriever: DocumentRetriever,
     k: int = 5,
 ) -> _RetrieveNode:
     """创建一个从图状态中读取问题的检索节点。
 
     Args:
-        rag: 执行单路向量检索的文档 RAG 服务。
+        retriever: 提供文本块检索能力的服务，例如向量、BM25 或混合检索器。
         k: 每次检索返回的最相关文本块数量。
 
     Returns:
@@ -219,7 +222,7 @@ def create_retrieve_node(
         if not question:
             raise ValueError("工作流状态中的 question 不能为空。")
 
-        documents = rag.retrieve(question, k=k)
+        documents = retriever.retrieve(question, k=k)
         return {"documents": documents}
 
     return retrieve_node
@@ -412,7 +415,7 @@ def create_save_working_memory_node(
 
 
 def build_rag_graph(
-    rag: DocumentRAG,
+    retriever: DocumentRetriever,
     chat_model: BaseChatModel,
     retrieve_k: int = 5,
     max_context_characters: int = 6000,
@@ -424,7 +427,7 @@ def build_rag_graph(
     """构建并编译可选保存情景记忆和工作记忆的文档问答工作流。
 
     Args:
-        rag: 为检索节点提供基础向量检索能力的文档 RAG 服务。
+        retriever: 为检索节点提供文本块的检索器。
         chat_model: 为生成节点提供回答能力的聊天模型。
         retrieve_k: 检索节点每次返回的文本块数量。
         max_context_characters: 生成节点可发送给模型的最大上下文字符数。
@@ -442,7 +445,7 @@ def build_rag_graph(
     graph_builder = StateGraph(RAGState)
     graph_builder.add_node(
         "retrieve",
-        create_retrieve_node(rag, k=retrieve_k),
+        create_retrieve_node(retriever, k=retrieve_k),
     )
     graph_builder.add_node(
         "generate",
