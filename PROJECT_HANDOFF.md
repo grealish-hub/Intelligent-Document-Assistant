@@ -494,11 +494,26 @@ python -m scripts.evaluate_retrieval .\data\evaluations\ali_interview_retrieval.
 - 三种可插拔检索器已由 `app/retrievers/` 迁入 `app/retrieval/retrievers/`：`base.py` 定义协议，`chroma.py`、`bm25.py`、`hybrid.py` 分别提供向量、BM25 和双路 RRF 实现。原目录及其中缓存已删除，不保留兼容转发模块。
 - 应用组装、索引服务、工作流、问答服务、Gradio 适配、回答评测、命令行脚本和所有受影响离线测试均已改为使用新路径；本轮没有变更分块参数、Chroma 集合、Embedding、BM25 参数、RRF 公式、Top-K、提示词、LangGraph 节点顺序、SQLite 或 Gradio 业务逻辑。用户已完成受影响离线回归，可以进入第三轮问答与界面目录整理。
 
-### 领域目录整理：第三轮问答与界面（2026-09-20，代码待用户回归）
+### 领域目录整理：第三轮问答与界面（2026-09-20，已完成回归）
 
 - `app/workflow.py`、`app/question_service.py` 与 `app/answer_evaluation.py` 已分别迁入 `app/qa/workflow.py`、`app/qa/service.py` 与 `app/qa/evaluation.py`。它们对应“RAG 图编排”“问答服务调用边界”“无记忆回答验收”三层职责；`app.qa` 统一导出它们的公共类型、构造函数和评测函数。
 - `app/web.py` 的 Gradio 会话管理、上传、问答和学习中心事件适配已迁入 `app/ui/web.py`。根目录 `web.py` 不再包含页面实现，只保留导入 `create_demo()` 并启动 Gradio 的唯一入口，因此原有启动命令 `python web.py` 保持不变。
-- 应用组装、问答脚本、回答验收脚本和所有受影响离线测试均改为新路径；原根目录模块已删除，不保留兼容转发层。本轮没有修改检索器选择、分块配置、模型、提示词、LangGraph 节点、SQLite 读写、Gradio 组件或事件绑定逻辑。
+- 应用组装、问答脚本、回答验收脚本和所有受影响离线测试均改为新路径；原根目录模块已删除，不保留兼容转发层。本轮没有修改检索器选择、分块配置、模型、提示词、LangGraph 节点、SQLite 读写、Gradio 组件或事件绑定逻辑。用户已完成全部受影响离线回归，三轮领域目录整理至此结束。
+
+### 问答检索器组装（2026-09-20，已完成回归）
+
+- `QuestionAnswerAppConfig` 新增 `retriever_mode`，允许值为 `vector`、`bm25`、`hybrid`，默认仍为 `vector`。新增 `create_question_answer_retriever()`：先连接指定 Chroma 集合，向量模式直接返回 Chroma 检索器；BM25 模式只读加载该集合的已索引文本块建立内存词法索引；混合模式复用同一向量检索器和 BM25，以已验证的默认 RRF 参数组装融合检索器。
+- 三个分支都输出同一 `DocumentRetriever` 协议，`QuestionAnswerService`、LangGraph、上下文构建和记忆链路不需要新增条件分支。该改动不重新切分、向量化或写入 Chroma；默认页面行为保持向量检索不变。
+- `scripts/ask.py` 已新增 `--retriever-mode vector|bm25|hybrid` 参数，便于在不修改代码的情况下进行真实问答验收。`tests/test_application.py` 的替身测试已通过，验证三种组装路径、Chroma 参数传递和非法模式拒绝。
+- 用户已在 `shanghan_solar_middle_500` 上以同一道麻黄汤证问题完成真实问答：BM25 和 hybrid 均回答“麻黄汤”，引用均包含目标“五一”条文。BM25 将目标置于资料 1，hybrid 置于资料 2；两种上下文均未将回答带偏。两次命令分别写入情景记忆 ID 5、6，符合命令行问答默认启用记忆的设计。
+- 当前结论：检索器可替换组装已通过离线与单题真实验收。该结果不足以将产品默认值从 `vector` 自动改为 BM25 或 hybrid；默认值继续保持 `vector`，下一步若要改变产品默认或加入页面选择器，应先由用户明确选择目标策略，或以多题、跨文档真实问答比较作为依据。
+
+### Gradio 检索模式选择与页面启动修复（2026-09-20，代码待用户回归）
+
+- 纠正此前目录整理遗漏：根目录 `web.py` 已经是启动入口，但当时 `app/ui/web.py` 未包含 `create_demo()`，导致启动入口无法导入页面构建函数；此前离线测试只覆盖了界面适配器，未覆盖此启动边界。
+- 完整的三标签页 Gradio 页面现已恢复至 `app/ui/web.py:create_demo()`：文档库保留上传、索引、目录与删除；问答保留答案、引用和新对话；学习中心保留进度、笔记、概念和报告。根目录 `web.py` 仍只负责调用该函数并启动，命令保持为 `python web.py`。
+- 页面顶部新增“检索模式”下拉框：`vector`、`bm25`、`hybrid`。它只在问答提交时传入 `QuestionAnswerAppConfig`，不影响上传和索引；切换集合或检索模式时，同一浏览器会话会创建新的问答服务，故不会混用不同策略的工作记忆，SQLite 情景记忆仍保留。
+- `tests/test_web.py` 已扩展为验证模式配置、非法值拒绝、模式切换导致服务重建，以及 `create_demo` 可导入。待用户运行离线测试，并启动页面完成真实界面验收。
 
 ## 10. 教学与修改方式
 

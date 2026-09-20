@@ -4,13 +4,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from app.memory import MemoryStore, WorkingMemory
 from app.models import get_chat_model, get_embeddings
 from app.documents import DocumentIndexingService, DocumentProcessor, MarkdownChunkConfig
 from app.learning import LearningService
 from app.qa.service import QuestionAnswerService
-from app.retrieval.retrievers import ChromaVectorRetriever
+from app.retrieval.retrievers import (
+    ChineseBM25Retriever,
+    ChromaVectorRetriever,
+    DocumentRetriever,
+    HybridRRFRetriever,
+)
+
+QuestionRetrieverMode = Literal["vector", "bm25", "hybrid"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +34,7 @@ class QuestionAnswerAppConfig:
         working_memory_max_turns: 当前会话内最多保存的问答轮数。
         memory_max_turns: 单次生成最多读取的历史问答轮数。
         memory_max_characters: 历史问答写入提示词的字符上限。
+        retriever_mode: 问答工作流使用的检索器：向量、BM25 或双路 RRF。
     """
 
     persist_directory: str = "data/chroma"
@@ -36,6 +45,7 @@ class QuestionAnswerAppConfig:
     working_memory_max_turns: int = 5
     memory_max_turns: int = 3
     memory_max_characters: int = 1500
+    retriever_mode: QuestionRetrieverMode = "vector"
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +116,34 @@ def list_document_collection_names(
     return ChromaVectorRetriever.list_collection_names(persist_directory)
 
 
+def create_question_answer_retriever(
+    config: QuestionAnswerAppConfig,
+) -> DocumentRetriever:
+    """按问答配置创建向量、BM25 或双路 RRF 检索器。
+
+    三种实现都遵守 ``DocumentRetriever``，因此上层工作流不需要了解检索模式。
+    BM25 与混合模式只读加载现有 Chroma 文本块；它们不会重新切分、向量化或写入集合。
+    """
+    if not isinstance(config, QuestionAnswerAppConfig):
+        raise TypeError("config 必须是 QuestionAnswerAppConfig。")
+    if config.retriever_mode not in ("vector", "bm25", "hybrid"):
+        raise ValueError("retriever_mode 必须是 vector、bm25 或 hybrid。")
+
+    vector_retriever = ChromaVectorRetriever(
+        get_embeddings(),
+        persist_directory=config.persist_directory,
+        collection_name=config.collection_name,
+    )
+    if config.retriever_mode == "vector":
+        return vector_retriever
+
+    bm25_retriever = ChineseBM25Retriever(vector_retriever.load_indexed_chunks())
+    if config.retriever_mode == "bm25":
+        return bm25_retriever
+
+    return HybridRRFRetriever(vector_retriever, bm25_retriever)
+
+
 def create_question_answer_service(
     config: QuestionAnswerAppConfig | None = None,
 ) -> QuestionAnswerService:
@@ -127,20 +165,18 @@ def create_question_answer_service(
         config = QuestionAnswerAppConfig()
     if not isinstance(config, QuestionAnswerAppConfig):
         raise TypeError("config 必须是 QuestionAnswerAppConfig 或 None。")
+    if config.retriever_mode not in ("vector", "bm25", "hybrid"):
+        raise ValueError("retriever_mode 必须是 vector、bm25 或 hybrid。")
 
     # SQLite 初始化在这里显式完成，而不是隐藏在 QuestionAnswerService 构造函数中。
     memory_store = MemoryStore(config.memory_database_path)
     memory_store.initialize()
 
-    vector_retriever = ChromaVectorRetriever(
-        get_embeddings(),
-        persist_directory=config.persist_directory,
-        collection_name=config.collection_name,
-    )
+    retriever = create_question_answer_retriever(config)
     working_memory = WorkingMemory(max_turns=config.working_memory_max_turns)
 
     return QuestionAnswerService(
-        vector_retriever,
+        retriever,
         get_chat_model(),
         retrieve_k=config.retrieve_k,
         max_context_characters=config.max_context_characters,

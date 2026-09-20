@@ -43,6 +43,12 @@ def parse_arguments() -> argparse.Namespace:
         default=6000,
         help="发送给聊天模型的资料字符上限，默认为 6000。",
     )
+    parser.add_argument(
+        "--retriever-mode",
+        choices=("vector", "bm25", "hybrid"),
+        default="vector",
+        help="问答检索模式，默认 vector；BM25 与 hybrid 会只读加载当前集合的全部文本块。",
+    )
     return parser.parse_args()
 
 
@@ -54,6 +60,7 @@ def build_config(arguments: argparse.Namespace) -> QuestionAnswerAppConfig:
         memory_database_path=arguments.memory_db,
         retrieve_k=arguments.k,
         max_context_characters=arguments.max_context_characters,
+        retriever_mode=arguments.retriever_mode,
     )
 
 

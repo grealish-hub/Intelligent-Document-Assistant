@@ -19,6 +19,7 @@ from app.ui.web import (
     SessionQuestionAnswerServices,
     ask_in_session,
     build_web_config,
+    create_demo,
     delete_indexed_document,
     export_learning_report,
     get_collection_catalog,
@@ -136,12 +137,14 @@ def main() -> None:
     answer, citations, status = ask_in_session(
         "第一个问题",
         "ali_interview_markdown",
+        "vector",
         "session-a",
         services,
     )
     second_answer, _, second_status = ask_in_session(
         "第二个问题",
         "ali_interview_markdown",
+        "vector",
         "session-a",
         services,
     )
@@ -158,25 +161,52 @@ def main() -> None:
         QuestionAnswerAppConfig(collection_name="ali_interview_markdown")
     ]
 
-    ask_in_session("新集合问题", "another_collection", "session-a", services)
+    ask_in_session(
+        "切换模式问题",
+        "ali_interview_markdown",
+        "bm25",
+        "session-a",
+        services,
+    )
     assert len(created_services) == 2
-    assert created_services[1].questions == ["新集合问题"]
+    assert received_configs[1] == QuestionAnswerAppConfig(
+        collection_name="ali_interview_markdown",
+        retriever_mode="bm25",
+    )
+
+    ask_in_session(
+        "新集合问题",
+        "another_collection",
+        "bm25",
+        "session-a",
+        services,
+    )
+    assert len(created_services) == 3
+    assert created_services[2].questions == ["新集合问题"]
 
     services.clear("session-a")
-    assert created_services[1].clear_count == 1
+    assert created_services[2].clear_count == 1
     services.discard("session-a")
-    ask_in_session("重新进入", "another_collection", "session-a", services)
-    assert len(created_services) == 3
+    ask_in_session("重新进入", "another_collection", "bm25", "session-a", services)
+    assert len(created_services) == 4
 
     assert build_web_config("  ali_interview_markdown  ").collection_name == (
         "ali_interview_markdown"
     )
+    assert build_web_config("ali_interview_markdown", "hybrid").retriever_mode == "hybrid"
     try:
         build_web_config("   ")
     except ValueError as error:
         assert str(error) == "Chroma 集合名不能为空。"
     else:
         raise AssertionError("空白集合名应被拒绝。")
+    try:
+        build_web_config("ali_interview_markdown", "unsupported")
+    except ValueError as error:
+        assert str(error) == "检索模式必须是 vector、bm25 或 hybrid。"
+    else:
+        raise AssertionError("无效检索模式应被拒绝。")
+    assert callable(create_demo)
 
     indexing_service = FakeIndexingService()
 

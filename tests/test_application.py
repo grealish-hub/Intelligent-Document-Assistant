@@ -1,15 +1,17 @@
-"""离线验证应用组装层会把分块配置传入文档处理器。"""
+"""离线验证应用组装层的分块配置与检索器模式。"""
 
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import patch, sentinel
+from unittest.mock import MagicMock, patch, sentinel
 
 import app.application as application
 from app.application import (
     DocumentIndexingAppConfig,
     LearningAppConfig,
+    QuestionAnswerAppConfig,
     create_document_indexing_service,
+    create_question_answer_retriever,
 )
 from app.documents import MarkdownChunkConfig
 
@@ -84,5 +86,81 @@ def main() -> None:
     print("应用组装层分块配置测试通过。")
 
 
+def test_question_retriever_modes() -> None:
+    """验证三种模式只改变检索器组装，不改变问答工作流接口。"""
+    config = QuestionAnswerAppConfig(
+        persist_directory="data/chroma_controlled",
+        collection_name="controlled_chunks",
+    )
+    vector_retriever = MagicMock()
+    vector_retriever.load_indexed_chunks.return_value = [sentinel.document]
+
+    with (
+        patch.object(application, "get_embeddings", return_value=sentinel.embeddings),
+        patch.object(
+            application,
+            "ChromaVectorRetriever",
+            return_value=vector_retriever,
+        ) as vector_retriever_class,
+        patch.object(
+            application,
+            "ChineseBM25Retriever",
+            return_value=sentinel.bm25_retriever,
+        ) as bm25_retriever_class,
+        patch.object(
+            application,
+            "HybridRRFRetriever",
+            return_value=sentinel.hybrid_retriever,
+        ) as hybrid_retriever_class,
+    ):
+        assert create_question_answer_retriever(config) is vector_retriever
+        assert (
+            create_question_answer_retriever(
+                QuestionAnswerAppConfig(
+                    persist_directory=config.persist_directory,
+                    collection_name=config.collection_name,
+                    retriever_mode="bm25",
+                )
+            )
+            is sentinel.bm25_retriever
+        )
+        assert (
+            create_question_answer_retriever(
+                QuestionAnswerAppConfig(
+                    persist_directory=config.persist_directory,
+                    collection_name=config.collection_name,
+                    retriever_mode="hybrid",
+                )
+            )
+            is sentinel.hybrid_retriever
+        )
+
+    assert vector_retriever_class.call_count == 3
+    for call in vector_retriever_class.call_args_list:
+        assert call.args == (sentinel.embeddings,)
+        assert call.kwargs == {
+            "persist_directory": "data/chroma_controlled",
+            "collection_name": "controlled_chunks",
+        }
+    assert bm25_retriever_class.call_count == 2
+    bm25_retriever_class.assert_called_with([sentinel.document])
+    hybrid_retriever_class.assert_called_once_with(
+        vector_retriever,
+        sentinel.bm25_retriever,
+    )
+
+    try:
+        create_question_answer_retriever(
+            QuestionAnswerAppConfig(retriever_mode="unsupported")  # type: ignore[arg-type]
+        )
+    except ValueError as error:
+        assert str(error) == "retriever_mode 必须是 vector、bm25 或 hybrid。"
+    else:
+        raise AssertionError("无效检索模式不应创建成功。")
+
+    print("应用组装层检索模式测试通过。")
+
+
 if __name__ == "__main__":
     main()
+    test_question_retriever_modes()
