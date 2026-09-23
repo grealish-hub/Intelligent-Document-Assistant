@@ -38,8 +38,8 @@ class MemoryStore:
             sqlite3.Error: SQLite 无法打开数据库或设置连接时抛出。
         """
         connection = sqlite3.connect(self.database_path)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
+        connection.row_factory = sqlite3.Row # 查询结果变为类字典对象，可以用列名访问:row["name"] ,可读性更高
+        connection.execute("PRAGMA foreign_keys = ON") # 显式启用外键检查，确保引用完整性
         return connection
 
     def initialize(self) -> None:

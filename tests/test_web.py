@@ -12,7 +12,13 @@ from app.application import (
 )
 from app.documents import DocumentDeletionResult
 from app.learning import LearningSuggestion
-from app.memory import LearningNote, LearningProgress, SemanticConcept
+from app.memory import (
+    EpisodeCitation,
+    LearningNote,
+    LearningProgress,
+    QuestionAnswerEpisode,
+    SemanticConcept,
+)
 from app.qa.service import AnswerCitation, QuestionAnswerResult
 from app.retrieval.retrievers import IndexedDocument
 from app.ui.web import (
@@ -88,6 +94,7 @@ class FakeLearningService:
     def __init__(self) -> None:
         self.notes: list[LearningNote] = []
         self.concepts: list[SemanticConcept] = []
+        self.episodes: list[QuestionAnswerEpisode] = []
 
     def get_progress(self) -> LearningProgress:
         return LearningProgress(2, 3, len(self.notes), len(self.concepts))
@@ -100,6 +107,9 @@ class FakeLearningService:
 
     def list_recent_concepts(self, limit: int = 10) -> list[SemanticConcept]:
         return self.concepts[:limit]
+
+    def list_recent_episodes(self, limit: int = 10) -> list[QuestionAnswerEpisode]:
+        return self.episodes[:limit]
 
     def record_note(self, content: str, document_id: str | None = None) -> int:
         self.notes.insert(
@@ -241,18 +251,41 @@ def main() -> None:
     assert "已索引文档：2" in overview
     assert "记录笔记" in suggestions
     assert "暂无笔记" in records
+    assert "暂无问答历史" in records
+    learning_service.episodes = [
+        QuestionAnswerEpisode(
+            question="最新问题",
+            answer="最新回答",
+            citations=(EpisodeCitation("测试文档.md", "测试章节", 2),),
+            created_at=datetime(2026, 9, 22, 9, 30, tzinfo=timezone.utc),
+        ),
+        QuestionAnswerEpisode(
+            question="较早问题",
+            answer="较早回答",
+            citations=(),
+            created_at=datetime(2026, 9, 22, 8, 30, tzinfo=timezone.utc),
+        ),
+    ]
+    _, _, records = get_learning_center(create_fake_learning_service)
+    assert records.index("最新问题") < records.index("较早问题")
+    assert "最新回答" in records
+    assert "2026-09-22 09:30 UTC" in records
+    assert "`测试文档.md` · 测试章节 · 块 2" in records
+    assert "**引用**：暂无引用。" in records
     empty_note, overview, _, records = save_learning_note(
         "理解了工作记忆", "doc-interview", create_fake_learning_service
     )
     assert empty_note == ""
     assert "学习笔记：1" in overview
     assert "理解了工作记忆" in records
+    assert "最新问题" in records
     concept_result = save_learning_concept(
         "工作记忆", "当前会话的短期上下文", "它不会取代 SQLite", create_fake_learning_service
     )
     assert concept_result[:3] == ("", "", "")
     assert "结构化概念：1" in concept_result[3]
     assert "工作记忆" in concept_result[5]
+    assert "最新问题" in concept_result[5]
     report_path = export_learning_report(
         create_fake_learning_service, report_directory="reports"
     )

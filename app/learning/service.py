@@ -18,6 +18,7 @@ from app.memory.models import (
     DocumentPerception,
     LearningNote,
     LearningProgress,
+    QuestionAnswerEpisode,
     SemanticConcept,
 )
 
@@ -93,6 +94,10 @@ class LearningService:
     ) -> list[LearningNote]:
         """读取最近笔记，可选地筛选到一份文档。"""
         return self._memory_store.list_recent_notes(limit, document_id)
+
+    def list_recent_episodes(self, limit: int = 20) -> list[QuestionAnswerEpisode]:
+        """按发生时间从新到旧读取已保存的问答历史。"""
+        return self._memory_store.list_recent_episodes(limit)
 
     # 概念：跨文档、可复用的知识单元，保存总结与个人理解
     def record_concept(

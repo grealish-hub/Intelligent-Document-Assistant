@@ -282,6 +282,9 @@ def format_learning_center(service: LearningService) -> tuple[str, str, str]:
     )
     notes = service.list_recent_notes(limit=10)
     concepts = service.list_recent_concepts(limit=10)
+    episodes = service.list_recent_episodes(limit=10)
+
+    # 格式化最近学习沉淀
     record_lines = ["### 最近学习沉淀", "#### 笔记"]
     record_lines.extend(
         f"- {note.content}"
@@ -290,6 +293,7 @@ def format_learning_center(service: LearningService) -> tuple[str, str, str]:
     )
     if not notes:
         record_lines.append("- 暂无笔记。")
+
     record_lines.append("#### 概念")
     record_lines.extend(
         f"- **{concept.name}**：{concept.summary}（我的理解：{concept.user_understanding}）"
@@ -297,6 +301,31 @@ def format_learning_center(service: LearningService) -> tuple[str, str, str]:
     )
     if not concepts:
         record_lines.append("- 暂无概念。")
+
+    # 格式化近期问答历史
+    record_lines.append("#### 近期问答历史")
+    if not episodes:
+        record_lines.append("- 暂无问答历史。")
+    for index, episode in enumerate(episodes, start=1):
+        created_at = episode.created_at.astimezone(timezone.utc).strftime(
+            "%Y-%m-%d %H:%M UTC"
+        )
+        record_lines.extend(
+            [
+                f"##### 问答 {index}（{created_at}）",
+                f"**问题**：{episode.question}",
+                f"**回答**：{episode.answer}",
+            ]
+        )
+        if episode.citations:
+            record_lines.append("**引用**：")
+            record_lines.extend(
+                f"- `{citation.source_file}` · {citation.section_path} · "
+                f"块 {citation.chunk_index}"
+                for citation in episode.citations
+            )
+        else:
+            record_lines.append("**引用**：暂无引用。")
     return overview, suggestion_text, "\n".join(record_lines)
 
 

@@ -9,3 +9,5 @@ data/uploads/*
 data/markdown/*
 !data/markdown/.gitkeep
 data/chroma/
+
+面试.md

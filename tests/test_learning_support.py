@@ -175,7 +175,8 @@ def test_learning_service() -> None:
     """验证应用服务可组合笔记、进度、建议和报告导出。"""
     with TemporaryDirectory() as temporary_directory:
         database_path = Path(temporary_directory) / "memory.db"
-        service = LearningService(MemoryStore(database_path))
+        memory_store = MemoryStore(database_path)
+        service = LearningService(memory_store)
         service.initialize()
 
         note_id = service.record_note(
@@ -191,7 +192,15 @@ def test_learning_service() -> None:
                 created_at=datetime(2026, 9, 14, 13, 0, tzinfo=timezone.utc),
             )
         ]
-        assert service.get_progress() == LearningProgress(0, 0, 1, 0)
+        episode = QuestionAnswerEpisode(
+            question="HashMap 为什么需要树化？",
+            answer="为了避免链表过长时查找退化。",
+            citations=(EpisodeCitation("java.md", "数据结构", 1),),
+            created_at=datetime(2026, 9, 14, 13, 30, tzinfo=timezone.utc),
+        )
+        memory_store.save_episode(episode)
+        assert service.list_recent_episodes() == [episode]
+        assert service.get_progress() == LearningProgress(0, 1, 1, 0)
         assert service.get_suggestions()[0].title == "先处理一份学习文档"
 
         report_path = service.export_report(
@@ -202,7 +211,7 @@ def test_learning_service() -> None:
         report = json.loads(report_path.read_text(encoding="utf-8"))
         assert report["progress"] == {
             "document_count": 0,
-            "question_count": 0,
+            "question_count": 1,
             "note_count": 1,
             "concept_count": 0,
         }
