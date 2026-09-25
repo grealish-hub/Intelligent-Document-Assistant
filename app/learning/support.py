@@ -31,6 +31,48 @@ class LearningSuggestion:
     next_action: str
 
 
+@dataclass(frozen=True, slots=True)
+class ConceptReviewItem:
+    """一项由已保存概念构成的主动复习材料。"""
+
+    name: str
+    self_test_question: str
+    summary: str
+    user_understanding: str
+
+
+def build_concept_review_items(
+    concepts: Sequence[SemanticConcept],
+    limit: int = 3,
+) -> list[ConceptReviewItem]:
+    """将最近概念转换为先复述、再核对的复习清单。
+
+    调用方应传入已按新到旧排序的概念。本函数保留传入顺序，不评价
+    用户理解的正确性，也不调用模型生成额外知识。
+    """
+    if not isinstance(concepts, Sequence) or isinstance(concepts, (str, bytes)): # 排除字符串和字节序列
+        raise TypeError("concepts 必须是 SemanticConcept 序列。")
+    if type(limit) is not int or limit < 1:
+        raise ValueError("limit 必须是正整数。")
+
+    selected_concepts = list(concepts[:limit])
+    if not all(isinstance(concept, SemanticConcept) for concept in selected_concepts):
+        raise TypeError("concepts 中的元素必须是 SemanticConcept。")
+
+    return [
+        ConceptReviewItem(
+            name=concept.name,
+            self_test_question=(
+                f"先不查看对照内容，用自己的话解释“{concept.name}”是什么，"
+                "以及它解决什么问题。"
+            ),
+            summary=concept.summary,
+            user_understanding=concept.user_understanding,
+        )
+        for concept in selected_concepts
+    ]
+
+
 def build_learning_suggestions(
     progress: LearningProgress,
 ) -> list[LearningSuggestion]:

@@ -11,8 +11,9 @@ from app.application import (
     QuestionAnswerAppConfig,
 )
 from app.documents import DocumentDeletionResult
-from app.learning import LearningSuggestion
+from app.learning import LearningSuggestion, build_concept_review_items
 from app.memory import (
+    DocumentPerception,
     EpisodeCitation,
     LearningNote,
     LearningProgress,
@@ -30,6 +31,8 @@ from app.ui.web import (
     export_learning_report,
     get_collection_catalog,
     get_collection_name_choices,
+    get_document_perception_display,
+    get_concept_review,
     get_learning_center,
     save_learning_concept,
     save_learning_note,
@@ -95,6 +98,7 @@ class FakeLearningService:
         self.notes: list[LearningNote] = []
         self.concepts: list[SemanticConcept] = []
         self.episodes: list[QuestionAnswerEpisode] = []
+        self.perceptions: dict[str, DocumentPerception] = {}
 
     def get_progress(self) -> LearningProgress:
         return LearningProgress(2, 3, len(self.notes), len(self.concepts))
@@ -110,6 +114,14 @@ class FakeLearningService:
 
     def list_recent_episodes(self, limit: int = 10) -> list[QuestionAnswerEpisode]:
         return self.episodes[:limit]
+
+    def get_document_perception(
+        self, document_id: str
+    ) -> DocumentPerception | None:
+        return self.perceptions.get(document_id)
+
+    def get_concept_review_items(self, limit: int = 3):
+        return build_concept_review_items(self.concepts, limit)
 
     def record_note(self, content: str, document_id: str | None = None) -> int:
         self.notes.insert(
@@ -148,6 +160,7 @@ def main() -> None:
         "第一个问题",
         "ali_interview_markdown",
         "vector",
+        False,
         "session-a",
         services,
     )
@@ -155,6 +168,7 @@ def main() -> None:
         "第二个问题",
         "ali_interview_markdown",
         "vector",
+        False,
         "session-a",
         services,
     )
@@ -175,6 +189,7 @@ def main() -> None:
         "切换模式问题",
         "ali_interview_markdown",
         "bm25",
+        False,
         "session-a",
         services,
     )
@@ -184,26 +199,53 @@ def main() -> None:
         retriever_mode="bm25",
     )
 
-    ask_in_session(
-        "新集合问题",
-        "another_collection",
+    _, _, semantic_status = ask_in_session(
+        "启用语义记忆",
+        "ali_interview_markdown",
         "bm25",
+        True,
         "session-a",
         services,
     )
     assert len(created_services) == 3
-    assert created_services[2].questions == ["新集合问题"]
+    assert received_configs[2] == QuestionAnswerAppConfig(
+        collection_name="ali_interview_markdown",
+        retriever_mode="bm25",
+        use_semantic_memory=True,
+    )
+    assert "已启用概念记忆辅助" in semantic_status
+
+    ask_in_session(
+        "新集合问题",
+        "another_collection",
+        "bm25",
+        True,
+        "session-a",
+        services,
+    )
+    assert len(created_services) == 4
+    assert created_services[3].questions == ["新集合问题"]
 
     services.clear("session-a")
-    assert created_services[2].clear_count == 1
+    assert created_services[3].clear_count == 1
     services.discard("session-a")
-    ask_in_session("重新进入", "another_collection", "bm25", "session-a", services)
-    assert len(created_services) == 4
+    ask_in_session(
+        "重新进入",
+        "another_collection",
+        "bm25",
+        True,
+        "session-a",
+        services,
+    )
+    assert len(created_services) == 5
 
     assert build_web_config("  ali_interview_markdown  ").collection_name == (
         "ali_interview_markdown"
     )
     assert build_web_config("ali_interview_markdown", "hybrid").retriever_mode == "hybrid"
+    assert build_web_config(
+        "ali_interview_markdown", "hybrid", True
+    ).use_semantic_memory is True
     try:
         build_web_config("   ")
     except ValueError as error:
@@ -216,6 +258,12 @@ def main() -> None:
         assert str(error) == "检索模式必须是 vector、bm25 或 hybrid。"
     else:
         raise AssertionError("无效检索模式应被拒绝。")
+    try:
+        build_web_config("ali_interview_markdown", "vector", "yes")  # type: ignore[arg-type]
+    except TypeError as error:
+        assert str(error) == "语义记忆开关必须是布尔值。"
+    else:
+        raise AssertionError("非布尔语义记忆开关应被拒绝。")
     assert callable(create_demo)
 
     indexing_service = FakeIndexingService()
@@ -246,6 +294,44 @@ def main() -> None:
     def create_fake_learning_service(config: LearningAppConfig) -> FakeLearningService:
         assert config == LearningAppConfig()
         return learning_service
+
+    learning_service.perceptions = {
+        "doc-interview": DocumentPerception(
+            document_id="doc-interview",
+            source_file="阿里二面准备.md",
+            file_format="md",
+            file_size_bytes=2048,
+            structure_mode="markdown_headings",
+            table_count=1,
+            image_count=0,
+            created_at=datetime(2026, 9, 23, 8, 0, tzinfo=timezone.utc),
+        ),
+        "doc-plain": DocumentPerception(
+            document_id="doc-plain",
+            source_file="转换结果.md",
+            file_format="md",
+            file_size_bytes=1024,
+            structure_mode="plain_text",
+            table_count=0,
+            image_count=2,
+            created_at=datetime(2026, 9, 23, 8, 0, tzinfo=timezone.utc),
+        ),
+    }
+    headings_perception = get_document_perception_display(
+        "doc-interview", create_fake_learning_service
+    )
+    assert "阿里二面准备.md" in headings_perception
+    assert "表格 1 个 · 图片 0 个" in headings_perception
+    assert "可信的 Markdown 标题切分" in headings_perception
+    plain_text_perception = get_document_perception_display(
+        "doc-plain", create_fake_learning_service
+    )
+    assert "未依赖标题切分" in plain_text_perception
+    assert "无标题正文" in plain_text_perception
+    assert "尚未找到该文档的感知记录" in get_document_perception_display(
+        "missing-document", create_fake_learning_service
+    )
+    assert "暂无已保存的概念" in get_concept_review(create_fake_learning_service)
 
     overview, suggestions, records = get_learning_center(create_fake_learning_service)
     assert "已索引文档：2" in overview
@@ -286,6 +372,10 @@ def main() -> None:
     assert "结构化概念：1" in concept_result[3]
     assert "工作记忆" in concept_result[5]
     assert "最新问题" in concept_result[5]
+    concept_review = get_concept_review(create_fake_learning_service)
+    assert "工作记忆" in concept_review
+    assert "自测问题" in concept_review
+    assert "当前会话的短期上下文" in concept_review
     report_path = export_learning_report(
         create_fake_learning_service, report_directory="reports"
     )

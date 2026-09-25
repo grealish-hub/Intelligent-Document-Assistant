@@ -10,6 +10,7 @@ from langchain_core.documents import Document
 from app.learning import (
     LearningService,
     LearningSuggestion,
+    build_concept_review_items,
     build_learning_suggestions,
     write_learning_report,
 )
@@ -70,10 +71,50 @@ def main() -> None:
         raise AssertionError("非 LearningProgress 输入应被拒绝。")
 
     print("基础学习建议测试通过。")
+    test_concept_review_items()
     test_learning_report()
     test_learning_service()
     test_document_perception_service()
     test_semantic_concept_service()
+
+
+def test_concept_review_items() -> None:
+    """验证最近概念会按原顺序转换为受限的主动复习清单。"""
+    newest_concept = SemanticConcept(
+        name="红黑树",
+        summary="一种维持近似平衡的二叉搜索树。",
+        user_understanding="它能避免长链表造成的查询退化。",
+        created_at=datetime(2026, 9, 14, 10, 0, tzinfo=timezone.utc),
+    )
+    older_concept = SemanticConcept(
+        name="哈希冲突",
+        summary="不同键可能落入同一个哈希桶。",
+        user_understanding="需要通过链表或树等方式处理。",
+        created_at=datetime(2026, 9, 14, 9, 0, tzinfo=timezone.utc),
+    )
+
+    items = build_concept_review_items([newest_concept, older_concept], limit=1)
+    assert [item.name for item in items] == ["红黑树"]
+    assert "先不查看对照内容" in items[0].self_test_question
+    assert items[0].summary == newest_concept.summary
+    assert items[0].user_understanding == newest_concept.user_understanding
+    assert build_concept_review_items([]) == []
+
+    try:
+        build_concept_review_items([newest_concept], limit=0)
+    except ValueError as error:
+        assert str(error) == "limit 必须是正整数。"
+    else:
+        raise AssertionError("非正数 limit 应被拒绝。")
+
+    try:
+        build_concept_review_items(["不是概念对象"])  # type: ignore[list-item]
+    except TypeError as error:
+        assert str(error) == "concepts 中的元素必须是 SemanticConcept。"
+    else:
+        raise AssertionError("错误的概念元素应被拒绝。")
+
+    print("概念复习规则测试通过。")
 
 
 def test_learning_report() -> None:
@@ -288,6 +329,9 @@ def test_semantic_concept_service() -> None:
         assert [concept.name for concept in service.list_recent_concepts()] == [
             "红黑树",
             "哈希冲突",
+        ]
+        assert [item.name for item in service.get_concept_review_items(limit=1)] == [
+            "红黑树"
         ]
         assert service.get_progress() == LearningProgress(0, 0, 0, 2)
 

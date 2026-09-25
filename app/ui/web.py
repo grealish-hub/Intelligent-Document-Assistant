@@ -20,7 +20,8 @@ from app.application import (
     list_document_collection_names,
 )
 from app.documents import DocumentIndexingResult, DocumentIndexingService
-from app.learning import LearningService
+from app.learning import ConceptReviewItem, LearningService
+from app.memory import DocumentPerception
 from app.retrieval.retrievers import IndexedDocument
 from app.qa.service import QuestionAnswerResult, QuestionAnswerService
 
@@ -94,16 +95,20 @@ class SessionQuestionAnswerServices:
 def build_web_config(
     collection_name: str,
     retriever_mode: str = "vector",
+    use_semantic_memory: bool = False,
 ) -> QuestionAnswerAppConfig:
-    """把界面中的集合名与检索模式转换为问答应用配置。"""
+    """把界面中的集合名、检索模式和语义记忆开关转换为问答配置。"""
     if not isinstance(collection_name, str) or not collection_name.strip():
         raise ValueError("Chroma 集合名不能为空。")
     if retriever_mode not in ("vector", "bm25", "hybrid"):
         raise ValueError("检索模式必须是 vector、bm25 或 hybrid。")
+    if type(use_semantic_memory) is not bool:
+        raise TypeError("语义记忆开关必须是布尔值。")
 
     return QuestionAnswerAppConfig(
         collection_name=collection_name.strip(),
         retriever_mode=retriever_mode,
+        use_semantic_memory=use_semantic_memory,
     )
 
 
@@ -126,16 +131,23 @@ def ask_in_session(
     question: str,
     collection_name: str,
     retriever_mode: str,
+    use_semantic_memory: bool,
     session_hash: str,
     services: SessionQuestionAnswerServices,
 ) -> tuple[str, str, str]:
     """执行一次界面问答，并返回答案、引用和状态展示文本。"""
-    config = build_web_config(collection_name, retriever_mode)
+    config = build_web_config(
+        collection_name,
+        retriever_mode,
+        use_semantic_memory,
+    )
     result = services.get_or_create(session_hash, config).ask(question)
     if result.episode_id is None:
         status = "本轮未启用情景记忆保存。"
     else:
         status = f"本轮问答已保存为情景记忆，ID={result.episode_id}。"
+    if use_semantic_memory:
+        status += " 已启用概念记忆辅助。"
     return result.answer, format_citations(result), status
 
 
@@ -159,6 +171,37 @@ def format_indexing_result(result: DocumentIndexingResult) -> str:
             f"概念={result.progress.concept_count}"
         )
     return "\n".join(lines)
+
+
+def format_document_perception(perception: DocumentPerception | None) -> str:
+    """将已保存的文档感知转换为文档库中的客观信息与使用提示。"""
+    if perception is None:
+        return "### 文档感知\n尚未找到该文档的感知记录。"
+
+    if perception.structure_mode == "markdown_headings":
+        recommendation = (
+            "当前索引使用可信的 Markdown 标题切分；章节路径可用于定位，"
+            "但回答时仍应核对引用原文。"
+        )
+    elif perception.structure_mode == "plain_text":
+        recommendation = (
+            "当前索引未依赖标题切分，章节路径可能显示为“无标题正文”；"
+            "提问时建议使用更具体的关键词，并核对引用原文。"
+        )
+    else:
+        recommendation = "未识别该结构模式的推荐策略，请结合引用原文进行核对。"
+
+    return "\n".join(
+        [
+            "### 文档感知",
+            f"- 文档：`{perception.source_file}`",
+            f"- 文档 ID：`{perception.document_id}`",
+            f"- 格式与大小：`{perception.file_format}` · {perception.file_size_bytes} 字节",
+            f"- 切分模式：`{perception.structure_mode}`",
+            f"- Markdown 特征：表格 {perception.table_count} 个 · 图片 {perception.image_count} 个",
+            f"- 使用提示：{recommendation}",
+        ]
+    )
 
 
 def index_uploaded_markdown(
@@ -216,6 +259,17 @@ def get_collection_catalog(
     )
     documents = service.list_indexed_documents()
     return format_document_catalog(documents), document_choices(documents)
+
+
+def get_document_perception_display(
+    document_id: str | None,
+    learning_service_factory: Callable[[LearningAppConfig], LearningService],
+) -> str:
+    """读取指定文档的感知记忆，并格式化为文档库展示内容。"""
+    if not isinstance(document_id, str) or not document_id.strip():
+        raise ValueError("请先从目录中选择文档。")
+    service = learning_service_factory(LearningAppConfig())
+    return format_document_perception(service.get_document_perception(document_id))
 
 
 def delete_indexed_document(
@@ -329,6 +383,33 @@ def format_learning_center(service: LearningService) -> tuple[str, str, str]:
     return overview, suggestion_text, "\n".join(record_lines)
 
 
+def format_concept_review_items(items: list[ConceptReviewItem]) -> str:
+    """将概念复习清单转换为先自测、再对照的 Markdown 内容。"""
+    if not items:
+        return "### 概念复习清单\n暂无已保存的概念，请先沉淀一个概念。"
+
+    lines = ["### 概念复习清单", "请先自行复述，再查看下方对照内容。"]
+    for index, item in enumerate(items, start=1):
+        lines.extend(
+            [
+                f"#### {index}. {item.name}",
+                f"- 自测问题：{item.self_test_question}",
+                f"- 客观总结：{item.summary}",
+                f"- 我的理解：{item.user_understanding}",
+            ]
+        )
+    return "\n".join(lines)
+
+
+def get_concept_review(
+    learning_service_factory: Callable[[LearningAppConfig], LearningService],
+) -> str:
+    """读取最近概念并生成固定规则的复习清单。"""
+    return format_concept_review_items(
+        learning_service_factory(LearningAppConfig()).get_concept_review_items()
+    )
+
+
 def get_learning_center(
     learning_service_factory: Callable[[LearningAppConfig], LearningService],
 ) -> tuple[str, str, str]:
@@ -388,6 +469,7 @@ def handle_ask(
     question: str,
     collection_name: str,
     retriever_mode: str,
+    use_semantic_memory: bool,
     request: gr.Request,
 ) -> tuple[str, str, str]:
     """把 Gradio 事件转换为带检索模式的服务层问答调用。"""
@@ -396,6 +478,7 @@ def handle_ask(
             question,
             collection_name,
             retriever_mode,
+            use_semantic_memory,
             _session_hash(request),
             _services,
         )
@@ -416,7 +499,7 @@ def handle_index(
     uploaded_path: str | None,
     collection_name: str,
     progress: gr.Progress = gr.Progress(),
-) -> tuple[gr.Dropdown, str, str, gr.Dropdown]:
+) -> tuple[gr.Dropdown, str, str, gr.Dropdown, str]:
     """建立上传 Markdown 的索引，并把目标集合名同步回问答区。"""
     try:
         progress(0, desc="正在准备 Markdown 文档……")
@@ -440,6 +523,7 @@ def handle_index(
             index_status,
             catalog,
             gr.Dropdown(choices=choices, value=None),
+            "",
         )
     except Exception as error:
         return (
@@ -447,6 +531,7 @@ def handle_index(
             f"建立索引失败：{error}",
             "",
             gr.Dropdown(),
+            "",
         )
 
 
@@ -470,22 +555,30 @@ def handle_refresh_collections(collection_name: str) -> tuple[gr.Dropdown, str]:
         )
 
 
-def handle_refresh_catalog(collection_name: str) -> tuple[str, gr.Dropdown, str]:
+def handle_refresh_catalog(collection_name: str) -> tuple[str, gr.Dropdown, str, str]:
     """刷新当前集合的文档目录。"""
     try:
         catalog, choices = get_collection_catalog(
             collection_name,
             create_document_indexing_service,
         )
-        return catalog, gr.Dropdown(choices=choices, value=None), "目录已刷新。"
+        return catalog, gr.Dropdown(choices=choices, value=None), "目录已刷新。", ""
     except Exception as error:
-        return "", gr.Dropdown(choices=[], value=None), f"读取目录失败：{error}"
+        return "", gr.Dropdown(choices=[], value=None), f"读取目录失败：{error}", ""
+
+
+def handle_show_document_perception(document_id: str | None) -> str:
+    """读取选中文档的感知记忆，并转换为页面可展示的状态。"""
+    try:
+        return get_document_perception_display(document_id, create_learning_service)
+    except Exception as error:
+        return f"读取文档感知失败：{error}"
 
 
 def handle_delete_document(
     collection_name: str,
     document_id: str | None,
-) -> tuple[str, gr.Dropdown, str]:
+) -> tuple[str, gr.Dropdown, str, str]:
     """删除已明确选择的一份文档，避免按文件名误删。"""
     try:
         status, catalog, choices = delete_indexed_document(
@@ -493,9 +586,9 @@ def handle_delete_document(
             document_id,
             create_document_indexing_service,
         )
-        return catalog, gr.Dropdown(choices=choices, value=None), status
+        return catalog, gr.Dropdown(choices=choices, value=None), status, ""
     except Exception as error:
-        return "", gr.Dropdown(), f"删除失败：{error}"
+        return "", gr.Dropdown(), f"删除失败：{error}", ""
 
 
 def handle_refresh_learning() -> tuple[str, str, str, str]:
@@ -527,7 +620,7 @@ def handle_save_concept(
     name: str,
     summary: str,
     user_understanding: str,
-) -> tuple[str, str, str, str, str, str, str]:
+) -> tuple[str, str, str, str, str, str, str, str]:
     """保存概念后清空三项输入并刷新学习展示。"""
     try:
         empty_name, empty_summary, empty_understanding, overview, suggestions, records = (
@@ -546,9 +639,27 @@ def handle_save_concept(
             suggestions,
             records,
             "概念已保存。",
+            "",
         )
     except Exception as error:
-        return name, summary, user_understanding, "", "", "", f"保存概念失败：{error}"
+        return (
+            name,
+            summary,
+            user_understanding,
+            "",
+            "",
+            "",
+            f"保存概念失败：{error}",
+            "",
+        )
+
+
+def handle_show_concept_review() -> str:
+    """读取语义记忆，并生成页面中的概念复习清单。"""
+    try:
+        return get_concept_review(create_learning_service)
+    except Exception as error:
+        return f"生成概念复习清单失败：{error}"
 
 
 def handle_export_report() -> tuple[str, str]:
@@ -601,16 +712,26 @@ def create_demo() -> gr.Blocks:
                     index_status = gr.Markdown("")
                 with gr.Row():
                     refresh_catalog = gr.Button("刷新文档目录")
+                    show_document_perception = gr.Button("查看文档感知")
                     delete_document = gr.Button("删除所选文档", variant="stop")
                 document_catalog = gr.Markdown("点击“刷新文档目录”查看当前集合内容。")
                 document_selector = gr.Dropdown(
-                    label="选择要删除的文档",
+                    label="选择文档（用于查看感知或删除）",
                     choices=[],
                     value=None,
                 )
+                document_perception = gr.Markdown("")
                 catalog_status = gr.Markdown("")
 
             with gr.Tab("问答"):
+                use_semantic_memory = gr.Checkbox(
+                    label="使用已保存概念辅助理解问题",
+                    value=False,
+                    info=(
+                        "仅帮助模型理解你的学习背景，不能作为事实或引用依据；"
+                        "切换后会开始新的会话工作记忆。"
+                    ),
+                )
                 question = gr.Textbox(
                     label="问题",
                     placeholder="例如：HashMap 链表达到什么条件会树化？",
@@ -640,16 +761,29 @@ def create_demo() -> gr.Blocks:
                     concept_summary = gr.Textbox(label="客观总结", lines=3)
                     concept_understanding = gr.Textbox(label="我的理解", lines=3)
                     save_concept = gr.Button("保存概念")
+                show_concept_review = gr.Button("生成概念复习清单")
+                concept_review = gr.Markdown("")
                 export_report = gr.Button("导出学习报告")
                 report_file = gr.File(label="学习报告下载", interactive=False)
                 learning_status = gr.Markdown("")
 
-        event_inputs = [question, collection_name, retriever_mode]
+        event_inputs = [
+            question,
+            collection_name,
+            retriever_mode,
+            use_semantic_memory,
+        ]
         event_outputs = [answer, citations, question_status]
         index_button.click(
             handle_index,
             inputs=[uploaded_file, collection_name],
-            outputs=[collection_name, index_status, document_catalog, document_selector],
+            outputs=[
+                collection_name,
+                index_status,
+                document_catalog,
+                document_selector,
+                document_perception,
+            ],
         )
         refresh_collections.click(
             handle_refresh_collections,
@@ -659,12 +793,27 @@ def create_demo() -> gr.Blocks:
         refresh_catalog.click(
             handle_refresh_catalog,
             inputs=[collection_name],
-            outputs=[document_catalog, document_selector, catalog_status],
+            outputs=[
+                document_catalog,
+                document_selector,
+                catalog_status,
+                document_perception,
+            ],
+        )
+        show_document_perception.click(
+            handle_show_document_perception,
+            inputs=[document_selector],
+            outputs=[document_perception],
         )
         delete_document.click(
             handle_delete_document,
             inputs=[collection_name, document_selector],
-            outputs=[document_catalog, document_selector, catalog_status],
+            outputs=[
+                document_catalog,
+                document_selector,
+                catalog_status,
+                document_perception,
+            ],
         )
         submit.click(handle_ask, inputs=event_inputs, outputs=event_outputs)
         question.submit(handle_ask, inputs=event_inputs, outputs=event_outputs)
@@ -699,7 +848,12 @@ def create_demo() -> gr.Blocks:
                 learning_suggestions,
                 learning_records,
                 learning_status,
+                concept_review,
             ],
+        )
+        show_concept_review.click(
+            handle_show_concept_review,
+            outputs=[concept_review],
         )
         export_report.click(
             handle_export_report,

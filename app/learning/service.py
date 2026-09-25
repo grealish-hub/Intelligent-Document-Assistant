@@ -9,7 +9,9 @@ from typing import Sequence
 
 from langchain_core.documents import Document
 from app.learning.support import (
+    ConceptReviewItem,
     LearningSuggestion,
+    build_concept_review_items,
     build_learning_suggestions,
     write_learning_report,
 )
@@ -138,6 +140,10 @@ class LearningService:
     def list_recent_concepts(self, limit: int = 20) -> list[SemanticConcept]:
         """按创建时间从新到旧读取用户已沉淀的概念。"""
         return self._memory_store.list_recent_concepts(limit)
+
+    def get_concept_review_items(self, limit: int = 3) -> list[ConceptReviewItem]:
+        """读取最近概念，并转换为主动复习清单。"""
+        return build_concept_review_items(self.list_recent_concepts(limit), limit)
 
     def record_document_perception(
         self,

@@ -35,6 +35,9 @@ class QuestionAnswerAppConfig:
         memory_max_turns: 单次生成最多读取的历史问答轮数。
         memory_max_characters: 历史问答写入提示词的字符上限。
         retriever_mode: 问答工作流使用的检索器：向量、BM25 或双路 RRF。
+        use_semantic_memory: 是否读取用户保存的概念辅助理解问题。
+        semantic_memory_max_concepts: 单次生成最多读取的最近概念数量。
+        semantic_memory_max_characters: 概念辅助上下文的字符上限。
     """
 
     persist_directory: str = "data/chroma"
@@ -46,6 +49,9 @@ class QuestionAnswerAppConfig:
     memory_max_turns: int = 3
     memory_max_characters: int = 1500
     retriever_mode: QuestionRetrieverMode = "vector"
+    use_semantic_memory: bool = False
+    semantic_memory_max_concepts: int = 3
+    semantic_memory_max_characters: int = 1500
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,7 +134,6 @@ def create_question_answer_retriever(
         raise TypeError("config 必须是 QuestionAnswerAppConfig。")
     if config.retriever_mode not in ("vector", "bm25", "hybrid"):
         raise ValueError("retriever_mode 必须是 vector、bm25 或 hybrid。")
-
     vector_retriever = ChromaVectorRetriever(
         get_embeddings(),
         persist_directory=config.persist_directory,
@@ -167,6 +172,18 @@ def create_question_answer_service(
         raise TypeError("config 必须是 QuestionAnswerAppConfig 或 None。")
     if config.retriever_mode not in ("vector", "bm25", "hybrid"):
         raise ValueError("retriever_mode 必须是 vector、bm25 或 hybrid。")
+    if type(config.use_semantic_memory) is not bool:
+        raise TypeError("use_semantic_memory 必须是布尔值。")
+    if (
+        type(config.semantic_memory_max_concepts) is not int
+        or config.semantic_memory_max_concepts < 1
+    ):
+        raise ValueError("semantic_memory_max_concepts 必须是正整数。")
+    if (
+        type(config.semantic_memory_max_characters) is not int
+        or config.semantic_memory_max_characters < 1
+    ):
+        raise ValueError("semantic_memory_max_characters 必须是正整数。")
 
     # SQLite 初始化在这里显式完成，而不是隐藏在 QuestionAnswerService 构造函数中。
     memory_store = MemoryStore(config.memory_database_path)
@@ -184,4 +201,7 @@ def create_question_answer_service(
         working_memory=working_memory,
         memory_max_turns=config.memory_max_turns,
         memory_max_characters=config.memory_max_characters,
+        semantic_memory_store=memory_store if config.use_semantic_memory else None,
+        semantic_memory_max_concepts=config.semantic_memory_max_concepts,
+        semantic_memory_max_characters=config.semantic_memory_max_characters,
     )
