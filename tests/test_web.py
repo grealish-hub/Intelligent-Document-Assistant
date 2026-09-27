@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from app.application import (
     DocumentIndexingAppConfig,
     LearningAppConfig,
     QuestionAnswerAppConfig,
 )
-from app.documents import DocumentDeletionResult
+from app.documents import DocumentDeletionResult, DocumentIndexingResult
 from app.learning import LearningSuggestion, build_concept_review_items
 from app.memory import (
     DocumentPerception,
@@ -23,8 +24,10 @@ from app.memory import (
 from app.qa.service import AnswerCitation, QuestionAnswerResult
 from app.retrieval.retrievers import IndexedDocument
 from app.ui.web import (
+    MARKDOWN_SPLIT_MODE_CHOICES,
     SessionQuestionAnswerServices,
     ask_in_session,
+    analyze_uploaded_markdown,
     build_web_config,
     create_demo,
     delete_indexed_document,
@@ -34,6 +37,8 @@ from app.ui.web import (
     get_document_perception_display,
     get_concept_review,
     get_learning_center,
+    handle_analyze_markdown,
+    index_uploaded_markdown,
     save_learning_concept,
     save_learning_note,
 )
@@ -74,6 +79,26 @@ class FakeIndexingService:
             IndexedDocument("doc-interview", "阿里二面准备.md", 36),
             IndexedDocument("doc-agent", "智能体发展史.md", 39),
         ]
+        self.last_split_mode: str | None = None
+
+    def index_uploaded_markdown(
+        self,
+        uploaded_path: str,
+        *,
+        split_mode: str = "markdown_headings",
+    ) -> DocumentIndexingResult:
+        self.last_split_mode = split_mode
+        return DocumentIndexingResult(
+            document_id="doc-uploaded",
+            source_file=Path(uploaded_path).name,
+            stored_path=Path(uploaded_path),
+            structure_mode=split_mode,
+            chunk_count=2,
+            indexed_count=2,
+            perception=None,
+            progress=None,
+            memory_warning=None,
+        )
 
     def list_indexed_documents(self) -> list[IndexedDocument]:
         return list(self.documents)
@@ -146,6 +171,8 @@ class FakeLearningService:
 
 def main() -> None:
     """运行不创建浏览器、模型或向量库的界面适配测试。"""
+    test_markdown_analysis_adapter()
+
     created_services: list[FakeQuestionAnswerService] = []
     received_configs: list[QuestionAnswerAppConfig] = []
 
@@ -264,7 +291,8 @@ def main() -> None:
         assert str(error) == "语义记忆开关必须是布尔值。"
     else:
         raise AssertionError("非布尔语义记忆开关应被拒绝。")
-    assert callable(create_demo)
+    demo = create_demo()
+    assert demo is not None
 
     indexing_service = FakeIndexingService()
 
@@ -273,6 +301,40 @@ def main() -> None:
     ) -> FakeIndexingService:
         assert config.collection_name == "ali_interview_markdown"
         return indexing_service
+
+    with TemporaryDirectory() as temporary_directory:
+        upload_path = Path(temporary_directory) / "user-choice.md"
+        upload_path.write_text("测试文档", encoding="utf-8")
+        collection, index_status = index_uploaded_markdown(
+            str(upload_path),
+            "ali_interview_markdown",
+            create_fake_indexing_service,
+            "plain_text",
+        )
+        assert collection == "ali_interview_markdown"
+        assert indexing_service.last_split_mode == "plain_text"
+        assert "plain_text" in index_status
+
+        index_uploaded_markdown(
+            str(upload_path),
+            "ali_interview_markdown",
+            create_fake_indexing_service,
+        )
+        assert indexing_service.last_split_mode == "markdown_headings"
+
+        try:
+            index_uploaded_markdown(
+                str(upload_path),
+                "ali_interview_markdown",
+                create_fake_indexing_service,
+                "unsupported",
+            )
+        except ValueError as error:
+            assert str(error) == (
+                "切分模式必须是 markdown_headings 或 plain_text。"
+            )
+        else:
+            raise AssertionError("界面适配器应拒绝不支持的切分模式。")
 
     catalog, choices = get_collection_catalog(
         "ali_interview_markdown", create_fake_indexing_service
@@ -383,6 +445,67 @@ def main() -> None:
     assert report_path.name.startswith("learning_report_")
 
     print("Gradio 界面适配离线测试通过。")
+
+
+def test_markdown_analysis_adapter() -> None:
+    """验证上传 Markdown 到分析展示值和建议选择值的界面适配。"""
+    try:
+        analyze_uploaded_markdown(None)
+    except ValueError as error:
+        assert str(error) == "请先上传一个 Markdown 文件，再进行结构分析。"
+    else:
+        raise AssertionError("未上传文件时应提示用户先上传 Markdown。")
+
+    with TemporaryDirectory() as temporary_directory:
+        markdown_path = Path(temporary_directory) / "structured.md"
+        markdown_path.write_text(
+            "# 概览\n\n概览正文。\n\n## 细节\n\n细节正文。",
+            encoding="utf-8",
+        )
+        analysis_text, recommended_mode = analyze_uploaded_markdown(
+            str(markdown_path)
+        )
+
+        assert "有效标题：2 个（H1、H2）" in analysis_text
+        assert "含正文的标题章节：2 个" in analysis_text
+        assert "按 Markdown 标题切分" in analysis_text
+        assert recommended_mode == "markdown_headings"
+        _, recommended_radio = handle_analyze_markdown(str(markdown_path))
+        assert recommended_radio.value == "markdown_headings"
+
+        plain_path = Path(temporary_directory) / "plain.md"
+        plain_path.write_text("没有标题的普通正文。", encoding="utf-8")
+        plain_text, plain_mode = analyze_uploaded_markdown(str(plain_path))
+        assert "未检测到" in plain_text
+        assert plain_mode == "plain_text"
+
+        empty_path = Path(temporary_directory) / "empty.md"
+        empty_path.write_text("  \n", encoding="utf-8")
+        empty_text, empty_mode = analyze_uploaded_markdown(str(empty_path))
+        assert "内容为空" in empty_text
+        assert empty_mode == "plain_text"
+
+        unsupported_path = Path(temporary_directory) / "document.pdf"
+        unsupported_path.write_bytes(b"not parsed in this stage")
+        try:
+            analyze_uploaded_markdown(str(unsupported_path))
+        except ValueError as error:
+            assert str(error) == "仅支持 Markdown 文件，当前文件为：document.pdf"
+        else:
+            raise AssertionError("当前阶段应拒绝非 Markdown 文件的结构分析。")
+
+        missing_path = Path(temporary_directory) / "missing.md"
+        try:
+            analyze_uploaded_markdown(str(missing_path))
+        except FileNotFoundError as error:
+            assert "找不到 Markdown 文件" in str(error)
+        else:
+            raise AssertionError("不存在的 Markdown 文件应被拒绝。")
+
+    assert dict((mode, label) for label, mode in MARKDOWN_SPLIT_MODE_CHOICES) == {
+        "markdown_headings": "按 Markdown 标题切分",
+        "plain_text": "按纯文本切分",
+    }
 
 
 if __name__ == "__main__":

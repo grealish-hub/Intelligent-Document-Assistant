@@ -19,7 +19,12 @@ from app.application import (
     create_question_answer_service,
     list_document_collection_names,
 )
-from app.documents import DocumentIndexingResult, DocumentIndexingService
+from app.documents import (
+    DocumentIndexingResult,
+    DocumentIndexingService,
+    DocumentProcessor,
+    MarkdownStructureAnalysis,
+)
 from app.learning import ConceptReviewItem, LearningService
 from app.memory import DocumentPerception
 from app.retrieval.retrievers import IndexedDocument
@@ -29,6 +34,10 @@ RETRIEVER_MODE_CHOICES = (
     ("向量检索", "vector"),
     ("BM25 词法检索", "bm25"),
     ("向量 + BM25 融合（RRF）", "hybrid"),
+)
+MARKDOWN_SPLIT_MODE_CHOICES = (
+    ("按 Markdown 标题切分", "markdown_headings"),
+    ("按纯文本切分", "plain_text"),
 )
 
 
@@ -210,15 +219,56 @@ def index_uploaded_markdown(
     indexing_service_factory: Callable[
         [DocumentIndexingAppConfig], DocumentIndexingService
     ],
+    split_mode: str = "markdown_headings",
 ) -> tuple[str, str]:
-    """为界面上传事件创建索引服务并返回同步后的集合名。"""
+    """把页面选择的切分模式传入文档索引服务。"""
     if uploaded_path is None:
         raise ValueError("请先上传一个 Markdown 文件。")
     if not isinstance(collection_name, str) or not collection_name.strip():
         raise ValueError("Chroma 集合名不能为空。")
+    if split_mode not in ("markdown_headings", "plain_text"):
+        raise ValueError("切分模式必须是 markdown_headings 或 plain_text。")
     config = DocumentIndexingAppConfig(collection_name=collection_name.strip())
-    result = indexing_service_factory(config).index_uploaded_markdown(uploaded_path)
+    result = indexing_service_factory(config).index_uploaded_markdown(
+        uploaded_path,
+        split_mode=split_mode,
+    )
     return config.collection_name, format_indexing_result(result)
+
+
+def format_markdown_structure_analysis(
+    analysis: MarkdownStructureAnalysis,
+) -> str:
+    """把 Markdown 结构分析结果转换成页面可读的说明。"""
+    if not isinstance(analysis, MarkdownStructureAnalysis):
+        raise TypeError("analysis 必须是 MarkdownStructureAnalysis。")
+
+    heading_levels = (
+        "、".join(f"H{level}" for level in analysis.heading_levels)
+        if analysis.heading_levels
+        else "未检测到"
+    )
+    mode_labels = {
+        mode: label for label, mode in MARKDOWN_SPLIT_MODE_CHOICES
+    }
+    return "\n".join(
+        [
+            "### Markdown 结构分析",
+            f"- 有效标题：{analysis.heading_count} 个（{heading_levels}）",
+            f"- 含正文的标题章节：{analysis.non_empty_section_count} 个",
+            f"- 建议切分模式：**{mode_labels[analysis.recommended_mode]}**",
+            f"- 建议理由：{analysis.recommendation_reason}",
+        ]
+    )
+
+
+def analyze_uploaded_markdown(uploaded_path: str | None) -> tuple[str, str]:
+    """读取界面上传的 Markdown，返回结构说明和建议的切分模式。"""
+    if not isinstance(uploaded_path, str) or not uploaded_path.strip():
+        raise ValueError("请先上传一个 Markdown 文件，再进行结构分析。")
+
+    analysis = DocumentProcessor.analyze_markdown_file(uploaded_path)
+    return format_markdown_structure_analysis(analysis), analysis.recommended_mode
 
 
 def format_document_catalog(documents: list[IndexedDocument]) -> str:
@@ -498,6 +548,7 @@ def handle_new_conversation(request: gr.Request) -> tuple[str, str, str, str]:
 def handle_index(
     uploaded_path: str | None,
     collection_name: str,
+    split_mode: str,
     progress: gr.Progress = gr.Progress(),
 ) -> tuple[gr.Dropdown, str, str, gr.Dropdown, str]:
     """建立上传 Markdown 的索引，并把目标集合名同步回问答区。"""
@@ -507,6 +558,7 @@ def handle_index(
             uploaded_path,
             collection_name,
             create_document_indexing_service,
+            split_mode,
         )
         progress(1, desc="索引完成。")
         catalog, choices = get_collection_catalog(
@@ -533,6 +585,34 @@ def handle_index(
             gr.Dropdown(),
             "",
         )
+
+
+def handle_analyze_markdown(uploaded_path: str | None) -> tuple[str, gr.Radio]:
+    """响应 Markdown 上传事件并更新结构说明与建议模式选择。"""
+    if uploaded_path is None:
+        return "上传 Markdown 文件后，这里会显示结构分析和切分建议。", gr.Radio(
+            choices=MARKDOWN_SPLIT_MODE_CHOICES,
+            value="plain_text",
+        )
+
+    try:
+        analysis_text, recommended_mode = analyze_uploaded_markdown(uploaded_path)
+    except Exception as error:
+        return (
+            f"### Markdown 结构分析\n分析失败：{error}",
+            gr.Radio(
+                choices=MARKDOWN_SPLIT_MODE_CHOICES,
+                value="plain_text",
+            ),
+        )
+
+    return (
+        analysis_text,
+        gr.Radio(
+            choices=MARKDOWN_SPLIT_MODE_CHOICES,
+            value=recommended_mode,
+        ),
+    )
 
 
 def handle_refresh_collections(collection_name: str) -> tuple[gr.Dropdown, str]:
@@ -708,8 +788,22 @@ def create_demo() -> gr.Blocks:
                         file_types=[".md"],
                         type="filepath",
                     )
+                    structure_analysis = gr.Markdown(
+                        "上传 Markdown 文件后，这里会显示结构分析和切分建议。"
+                    )
+                    split_mode = gr.Radio(
+                        label="切分模式选择",
+                        choices=MARKDOWN_SPLIT_MODE_CHOICES,
+                        value="plain_text",
+                        info="本阶段先完成分析和选择展示；索引按选择切分将在下一阶段接入。",
+                    )
                     index_button = gr.Button("建立索引", variant="primary")
                     index_status = gr.Markdown("")
+                with gr.Accordion("其他格式转 Markdown（预留）", open=False):
+                    gr.Markdown(
+                        "当前仅支持直接上传 Markdown 文件。PDF、Word 等格式的转换入口暂未启用；"
+                        "未来转换结果会进入上方相同的 Markdown 结构分析与索引流程。"
+                    )
                 with gr.Row():
                     refresh_catalog = gr.Button("刷新文档目录")
                     show_document_perception = gr.Button("查看文档感知")
@@ -776,7 +870,7 @@ def create_demo() -> gr.Blocks:
         event_outputs = [answer, citations, question_status]
         index_button.click(
             handle_index,
-            inputs=[uploaded_file, collection_name],
+            inputs=[uploaded_file, collection_name, split_mode],
             outputs=[
                 collection_name,
                 index_status,
@@ -784,6 +878,11 @@ def create_demo() -> gr.Blocks:
                 document_selector,
                 document_perception,
             ],
+        )
+        uploaded_file.change(
+            handle_analyze_markdown,
+            inputs=[uploaded_file],
+            outputs=[structure_analysis, split_mode],
         )
         refresh_collections.click(
             handle_refresh_collections,

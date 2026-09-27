@@ -19,15 +19,18 @@ class FakeProcessor:
     def __init__(self, documents: list[Document]) -> None:
         self.documents = documents
         self.last_path: Path | None = None
-        self.last_use_headings: bool | None = None
+        self.last_split_mode: str | None = None
 
     def process_markdown_file(
         self,
         markdown_path: Path,
-        use_markdown_headings: bool,
+        *,
+        split_mode: str,
     ) -> list[Document]:
         self.last_path = markdown_path
-        self.last_use_headings = use_markdown_headings
+        self.last_split_mode = split_mode
+        for document in self.documents:
+            document.metadata["structure_mode"] = split_mode
         return self.documents
 
 
@@ -126,7 +129,7 @@ def main() -> None:
         assert result.progress == progress
         assert result.memory_warning is None
         assert processor.last_path == markdown_path
-        assert processor.last_use_headings is True
+        assert processor.last_split_mode == "markdown_headings"
         assert vector_retriever.indexed_documents == documents
         assert learning_service.recorded_documents == documents
         assert learning_service.recorded_path == markdown_path
@@ -136,9 +139,31 @@ def main() -> None:
             markdown_path,
             upload_directory=temporary_path / "uploads",
         )
+        assert processor.last_split_mode == "markdown_headings"
         assert staged_result.stored_path.name == "知识点.md"
         assert staged_result.stored_path.parent.name.startswith("doc_")
         assert staged_result.stored_path.read_text(encoding="utf-8") == "# 知识点"
+
+        plain_staged_result = service.index_uploaded_markdown(
+            markdown_path,
+            split_mode="plain_text",
+            upload_directory=temporary_path / "plain_uploads",
+        )
+        assert processor.last_split_mode == "plain_text"
+        assert plain_staged_result.structure_mode == "plain_text"
+
+        try:
+            service.index_markdown(
+                markdown_path,
+                split_mode="unsupported",  # type: ignore[arg-type]
+            )
+        except ValueError as error:
+            assert str(error) == (
+                "split_mode 必须是 markdown_headings 或 plain_text。"
+            )
+        else:
+            raise AssertionError("索引服务应拒绝不支持的切分模式。")
+
         assert service.list_indexed_documents() == [
             IndexedDocument("doc_test", "知识点.md", 1)
         ]

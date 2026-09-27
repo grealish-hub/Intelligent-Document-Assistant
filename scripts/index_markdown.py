@@ -86,7 +86,9 @@ def main() -> None:
     )
     result = indexing_service.index_markdown(
         arguments.markdown_path,
-        use_markdown_headings=not arguments.plain_text,
+        split_mode=(
+            "plain_text" if arguments.plain_text else "markdown_headings"
+        ),
     )
 
     print(f"文档 ID：{result.document_id}")

@@ -9,7 +9,7 @@ import sqlite3
 
 from langchain_core.documents import Document
 
-from app.documents.processor import DocumentProcessor
+from app.documents.processor import DocumentProcessor, MarkdownSplitMode
 from app.learning import LearningService
 from app.memory import DocumentPerception, LearningProgress
 from app.retrieval.retrievers import (
@@ -62,17 +62,22 @@ class DocumentIndexingService:
         self,
         markdown_path: str | Path,
         *,
-        use_markdown_headings: bool = True,
+        split_mode: MarkdownSplitMode = "markdown_headings",
     ) -> DocumentIndexingResult:
         """切分原生 Markdown、写入 Chroma，并尽力记录感知记忆。
 
         Chroma 是本方法的主结果。若索引已成功而 SQLite 感知记录失败，
         返回结果会携带 ``memory_warning``，而不会把主索引误报为失败。
         """
+        if split_mode not in ("markdown_headings", "plain_text"):
+            raise ValueError(
+                "split_mode 必须是 markdown_headings 或 plain_text。"
+            )
+
         path = Path(markdown_path)
         documents = self._processor.process_markdown_file(
             path,
-            use_markdown_headings=use_markdown_headings,
+            split_mode=split_mode,
         )
         metadata = _get_shared_metadata(documents)
         indexed_count = self._vector_retriever.index_documents(documents)
@@ -108,14 +113,19 @@ class DocumentIndexingService:
         self,
         uploaded_path: str | Path,
         *,
+        split_mode: MarkdownSplitMode = "markdown_headings",
         upload_directory: str | Path = "data/uploaded_markdown",
     ) -> DocumentIndexingResult:
-        """持久化浏览器临时上传文件后，按标题结构索引原生 Markdown。"""
+        """持久化浏览器临时上传文件后，按用户选择的模式索引 Markdown。"""
+        if split_mode not in ("markdown_headings", "plain_text"):
+            raise ValueError(
+                "split_mode 必须是 markdown_headings 或 plain_text。"
+            )
         stored_path = self.stage_uploaded_markdown(
             uploaded_path,
             upload_directory=upload_directory,
         )
-        return self.index_markdown(stored_path, use_markdown_headings=True)
+        return self.index_markdown(stored_path, split_mode=split_mode)
 
     @staticmethod
     def stage_uploaded_markdown(

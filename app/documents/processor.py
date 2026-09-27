@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from langchain_core.documents import Document
 from langchain_text_splitters import (
@@ -13,6 +15,20 @@ from langchain_text_splitters import (
     MarkdownHeaderTextSplitter,
 )
 from markitdown import MarkItDown
+
+
+MarkdownSplitMode = Literal["markdown_headings", "plain_text"]
+
+
+@dataclass(frozen=True, slots=True)
+class MarkdownStructureAnalysis: # 用于格式化analyze_markdown_structure()的返回值
+    """Markdown 标题结构分析结果及建议的切分模式。"""
+
+    heading_count: int = field(metadata={"description": "文档中标题的总数"})
+    heading_levels: tuple[int, ...] = field(metadata={"description": "文档中标题的等级"})
+    non_empty_section_count: int = field(metadata={"description": "文档中含正文的章节数"})
+    recommended_mode: MarkdownSplitMode
+    recommendation_reason: str
 
 
 @dataclass(frozen=True)
@@ -52,6 +68,9 @@ HEADERS_TO_SPLIT_ON = [
     ("######", "Header 6"),
 ]
 
+_ATX_HEADING_PATTERN = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*))?$") # 匹配 ATX 标题
+_FENCED_CODE_OPEN_PATTERN = re.compile(r"^ {0,3}(`{3,}|~{3,})") # 匹配围栏代码块
+
 
 class DocumentProcessor:
     """文档处理层，只做转换、读取和分块，不负责向量化或调用 LLM。"""
@@ -75,27 +94,140 @@ class DocumentProcessor:
         # 关闭第三方插件，保证本地转换行为可预测。
         self._converter = MarkItDown(enable_plugins=False)
 
+    @staticmethod
+    def analyze_markdown_structure(markdown: str) -> MarkdownStructureAnalysis:
+        """分析 Markdown 的 ATX 标题结构，并给出确定性的切分建议。
+
+        只统计围栏代码块之外、标题文本非空且符合 ATX 语法的标题。
+        至少有两个有效标题，并且至少一个标题章节含有正文时，建议按标题
+        切分；否则建议纯文本切分。该方法只提供建议，不执行实际切分。
+        """
+        if not isinstance(markdown, str):
+            raise TypeError("markdown 必须是字符串。")
+
+        lines = markdown.splitlines()
+        heading_positions: dict[int, int] = {} # {行号:标题级别}
+        fence_character: str | None = None # 当前打开的围栏字符（` 或 ~），None 表示不在代码块内
+        fence_length = 0 # 围栏的长度（至少 3）
+
+        """状态转换逻辑：
+        在代码块内 → 查找相同或更多数量的闭合围栏，匹配则退出代码块状态
+        不在代码块内 → 检查是否遇到开头的围栏（``` 或 ~~~），遇到则进入代码块状态
+        不在代码块内且不是围栏 → 用 _ATX_HEADING_PATTERN 匹配 ATX 标题
+        """
+
+        for line_number, line in enumerate(lines):
+            if fence_character is not None: # 在代码块内
+                closing_pattern = re.compile(
+                    rf"^ {{0,3}}{re.escape(fence_character)}"
+                    rf"{{{fence_length},}}[ \t]*$"
+                )
+                if closing_pattern.match(line):
+                    fence_character = None
+                    fence_length = 0
+                continue
+
+            fence_match = _FENCED_CODE_OPEN_PATTERN.match(line) # 检查是否遇到围栏代码块
+            if fence_match:
+                fence = fence_match.group(1)
+                fence_character = fence[0]
+                fence_length = len(fence)
+                continue
+
+            heading_match = _ATX_HEADING_PATTERN.match(line) # 匹配 ATX 标题
+            if heading_match is None:
+                continue
+
+            title = (heading_match.group(2) or "").strip()
+            # CommonMark 允许标题末尾出现由空格隔开的闭合井号。
+            title = re.sub(r"[ \t]+#+[ \t]*$", "", title).strip()
+            if title:
+                heading_positions[line_number] = len(heading_match.group(1)) # 记录标题级别
+
+        heading_levels = tuple(heading_positions.values())
+        non_empty_section_count = 0
+        if heading_positions:
+            heading_line_numbers = set(heading_positions)
+            first_heading_line = next(iter(heading_positions)) # 取出第一个标题行号
+            section_has_content = False
+
+            for line_number in range(first_heading_line + 1, len(lines)):
+                if line_number in heading_line_numbers: # 遇到标题行
+                    if section_has_content: # 且之前有正文
+                        non_empty_section_count += 1
+                    section_has_content = False
+                elif lines[line_number].strip(): # 不是标题的行,且非空 
+                    section_has_content = True
+
+            if section_has_content: # 最后一个标题章节有正文,用于收尾
+                non_empty_section_count += 1
+
+        if not markdown.strip():
+            recommended_mode: MarkdownSplitMode = "plain_text"
+            reason = "Markdown 内容为空，暂时无法分析标题结构。"
+        elif len(heading_levels) >= 2 and non_empty_section_count >= 1:
+            recommended_mode = "markdown_headings"
+            reason = (
+                f"检测到 {len(heading_levels)} 个有效标题，"
+                f"其中 {non_empty_section_count} 个标题章节包含正文，"
+                "建议按 Markdown 标题切分。"
+            )
+        elif not heading_levels:
+            recommended_mode = "plain_text"
+            reason = "未检测到有效的 Markdown 标题，建议按纯文本切分。"
+        elif len(heading_levels) < 2:
+            recommended_mode = "plain_text"
+            reason = (
+                f"仅检测到 {len(heading_levels)} 个有效标题，"
+                "章节边界信息较少，建议按纯文本切分。"
+            )
+        else:
+            recommended_mode = "plain_text"
+            reason = "检测到标题，但标题章节没有正文，建议按纯文本切分。"
+
+        return MarkdownStructureAnalysis(
+            heading_count=len(heading_levels),
+            heading_levels=heading_levels,
+            non_empty_section_count=non_empty_section_count,
+            recommended_mode=recommended_mode,
+            recommendation_reason=reason,
+        )
+
+    @classmethod
+    def analyze_markdown_file(
+        cls,
+        markdown_path: str | Path,
+    ) -> MarkdownStructureAnalysis:
+        """校验并读取本地 Markdown 文件，再委托纯文本结构分析。"""
+        path = cls._validate_markdown(markdown_path)
+        markdown = path.read_text(encoding="utf-8")
+        return cls.analyze_markdown_structure(markdown)
+
     def process_pdf(self, pdf_path: str | Path) -> tuple[Path, list[Document]]:
         """将一个 PDF 转存为 Markdown，并返回可被向量化的结构化文本块。"""
         path = self._validate_pdf(pdf_path)
         markdown = self.convert_pdf_to_markdown(path)
         markdown_path = self.save_markdown(path, markdown)
-        chunks = self.split_markdown(markdown, source_path=path)
+        chunks = self.split_markdown(
+            markdown,
+            source_path=path,
+            split_mode="plain_text",
+        )
         return markdown_path, chunks
 
     def process_markdown_file(
         self,
         markdown_path: str | Path,
-        use_markdown_headings: bool = True,
+        split_mode: MarkdownSplitMode = "markdown_headings",
     ) -> list[Document]:
         """直接读取原生 Markdown 文件并返回可被向量化的结构化文本块。
 
         原生 Markdown 默认假定标题结构可信，因此默认按标题切分；调用方仍可
-        显式传入 `False`，使用与 PDF 转换结果相同的纯文本降级策略。
+        显式选择 `plain_text`，使用纯文本切分策略。
 
         Args:
             markdown_path: 本地 UTF-8 Markdown 文件路径。
-            use_markdown_headings: 是否根据 Markdown 标题构建章节路径。
+            split_mode: 实际采用的切分模式，支持标题切分和纯文本切分。
 
         Returns:
             list[Document]: 已包含稳定文档 ID、来源和章节 metadata 的文本块。
@@ -113,7 +245,7 @@ class DocumentProcessor:
         return self.split_markdown(
             markdown,
             source_path=path,
-            use_markdown_headings=use_markdown_headings,
+            split_mode=split_mode,
         )
 
     def convert_pdf_to_markdown(self, pdf_path: str | Path) -> str:
@@ -141,19 +273,21 @@ class DocumentProcessor:
         self,
         markdown: str,
         source_path: str | Path,
-        use_markdown_headings: bool = False,
+        split_mode: MarkdownSplitMode = "plain_text",
     ) -> list[Document]:
         """根据标题可信度选择结构切分或纯文本切分，再限制文本块长度。"""
         if not markdown.strip():
             raise ValueError("待切分的 Markdown 不能为空。")
+        if split_mode not in ("markdown_headings", "plain_text"):
+            raise ValueError(
+                "split_mode 必须是 markdown_headings 或 plain_text。"
+            )
 
         # MarkItDown转换出来的.md文件中,标题不一定是合理的,此处显式决定是否依据标题#符号切分
-        if use_markdown_headings:
+        if split_mode == "markdown_headings":
             sections = self._markdown_splitter.split_text(markdown)
-            structure_mode = "markdown_headings"
         else:
             sections = [Document(page_content=markdown)]
-            structure_mode = "plain_text"
         chunks = self._text_splitter.split_documents(sections)
 
         source = Path(source_path)
@@ -179,7 +313,7 @@ class DocumentProcessor:
                     "section_title": headings[-1] if headings else "无标题正文",
                     "content_type": "markdown",
                     "chunk_index": chunk_index, # 文本块的索引
-                    "structure_mode": structure_mode,
+                    "structure_mode": split_mode,
                 }
             )
 

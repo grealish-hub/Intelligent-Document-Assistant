@@ -31,6 +31,8 @@ class RecordingVectorStore:
 
 def main() -> None:
     """验证原生 Markdown 的标题切分、降级切分和索引兼容性。"""
+    test_markdown_structure_analysis()
+
     markdown = """# Transformer
 
 Transformer 是一种序列建模架构。
@@ -51,6 +53,9 @@ Transformer 是一种序列建模架构。
         processor = DocumentProcessor(
             chunk_config=MarkdownChunkConfig(chunk_size=200, chunk_overlap=20)
         )
+        file_analysis = processor.analyze_markdown_file(markdown_path)
+        assert file_analysis.heading_count == 3
+        assert file_analysis.recommended_mode == "markdown_headings"
 
         heading_chunks = processor.process_markdown_file(markdown_path)
         repeated_chunks = processor.process_markdown_file(markdown_path)
@@ -77,7 +82,7 @@ Transformer 是一种序列建模架构。
 
         plain_text_chunks = processor.process_markdown_file(
             markdown_path,
-            use_markdown_headings=False,
+            split_mode="plain_text",
         )
         assert all(
             chunk.metadata["structure_mode"] == "plain_text"
@@ -87,6 +92,18 @@ Transformer 是一种序列建模架构。
             chunk.metadata["section_path"] == "无标题正文"
             for chunk in plain_text_chunks
         )
+
+        try:
+            processor.process_markdown_file(
+                markdown_path,
+                split_mode="unsupported",  # type: ignore[arg-type]
+            )
+        except ValueError as error:
+            assert str(error) == (
+                "split_mode 必须是 markdown_headings 或 plain_text。"
+            )
+        else:
+            raise AssertionError("不支持的切分模式应被拒绝。")
 
         recording_store = RecordingVectorStore()
         vector_retriever = object.__new__(ChromaVectorRetriever)
@@ -120,6 +137,82 @@ Transformer 是一种序列建模架构。
             raise AssertionError("空 Markdown 文件应被拒绝。")
 
     print("原生 Markdown 文件处理与索引接口测试通过。")
+
+
+def test_markdown_structure_analysis() -> None:
+    """验证结构分析能识别有效标题并对边界情况给出稳定建议。"""
+    analyze = DocumentProcessor.analyze_markdown_structure
+
+    clear_structure = analyze(
+        """# Transformer
+
+Transformer 是一种序列建模架构。
+
+## 注意力机制
+
+注意力机制会为输入中的不同信息分配不同权重。
+
+## 位置编码
+
+位置编码为输入提供位置信息。
+"""
+    )
+    assert clear_structure.heading_count == 3
+    assert clear_structure.heading_levels == (1, 2, 2)
+    assert clear_structure.non_empty_section_count == 3
+    assert clear_structure.recommended_mode == "markdown_headings"
+    assert "建议按 Markdown 标题切分" in clear_structure.recommendation_reason
+
+    code_fence_structure = analyze(
+        """# 概览
+
+这里是概览正文。
+
+```markdown
+## 代码示例中的假标题
+```
+
+## 详情
+
+这里是详情正文。
+"""
+    )
+    assert code_fence_structure.heading_count == 2
+    assert code_fence_structure.heading_levels == (1, 2)
+    assert code_fence_structure.recommended_mode == "markdown_headings"
+
+    no_heading_structure = analyze("这里是普通正文，没有标题标记。\n仍然是正文。")
+    assert no_heading_structure.heading_count == 0
+    assert no_heading_structure.heading_levels == ()
+    assert no_heading_structure.recommended_mode == "plain_text"
+    assert "未检测到有效的 Markdown 标题" in no_heading_structure.recommendation_reason
+
+    malformed_heading_structure = analyze(
+        """####### 超过六级的标题
+##标题前缺少空格
+    # 缩进超过三级的标题
+这几行都不应被识别为 ATX 标题。
+"""
+    )
+    assert malformed_heading_structure.heading_count == 0
+    assert malformed_heading_structure.recommended_mode == "plain_text"
+
+    single_heading_structure = analyze("# 单个标题\n\n标题下有正文。")
+    assert single_heading_structure.heading_count == 1
+    assert single_heading_structure.non_empty_section_count == 1
+    assert single_heading_structure.recommended_mode == "plain_text"
+
+    empty_structure = analyze(" \n\t")
+    assert empty_structure.heading_count == 0
+    assert empty_structure.recommended_mode == "plain_text"
+    assert "内容为空" in empty_structure.recommendation_reason
+
+    try:
+        analyze(None)  # type: ignore[arg-type]
+    except TypeError as error:
+        assert str(error) == "markdown 必须是字符串。"
+    else:
+        raise AssertionError("非字符串 Markdown 输入应被拒绝。")
 
 
 if __name__ == "__main__":
