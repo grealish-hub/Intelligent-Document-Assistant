@@ -161,6 +161,52 @@ def test_question_retriever_modes() -> None:
     print("应用组装层检索模式测试通过。")
 
 
+def test_consolidated_memory_configuration() -> None:
+    """验证概念与整合记忆开关独立，非法预算在初始化依赖前被拒绝。"""
+    with (
+        patch.object(application, "MemoryStore") as store_class,
+        patch.object(application, "create_question_answer_retriever"),
+        patch.object(application, "get_chat_model"),
+        patch.object(application, "QuestionAnswerService") as service_class,
+    ):
+        for semantic, consolidated in (
+            (False, False), (True, False), (False, True), (True, True)
+        ):
+            application.create_question_answer_service(
+                QuestionAnswerAppConfig(
+                    use_semantic_memory=semantic,
+                    use_consolidated_memory=consolidated,
+                    consolidated_memory_max_records=2,
+                    consolidated_memory_max_characters=450,
+                )
+            )
+            kwargs = service_class.call_args.kwargs
+            assert kwargs["semantic_memory_store"] is (
+                store_class.return_value if semantic else None
+            )
+            assert kwargs["consolidated_memory_store"] is (
+                store_class.return_value if consolidated else None
+            )
+            assert kwargs["consolidated_memory_max_records"] == 2
+            assert kwargs["consolidated_memory_max_characters"] == 450
+
+        store_class.reset_mock()
+        for kwargs, expected_error in (
+            ({"use_consolidated_memory": "yes"}, TypeError),
+            ({"consolidated_memory_max_records": 0}, ValueError),
+            ({"consolidated_memory_max_records": True}, ValueError),
+            ({"consolidated_memory_max_characters": -1}, ValueError),
+        ):
+            try:
+                application.create_question_answer_service(QuestionAnswerAppConfig(**kwargs))
+            except expected_error:
+                pass
+            else:
+                raise AssertionError(f"无效整合记忆配置应被拒绝：{kwargs}")
+        store_class.assert_not_called()
+
+
 if __name__ == "__main__":
     main()
     test_question_retriever_modes()
+    test_consolidated_memory_configuration()

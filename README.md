@@ -1,8 +1,11 @@
 # 智能文档问答助手
 
-这是一个循序渐进实现的 LangChain 与 LangGraph 学习项目。当前已完成原生 Markdown 的索引、基础检索问答、SQLite 学习记忆和 Gradio 三标签页；目前正在进行检索质量回访。
+这是一个循序渐进实现的 LangChain 与 LangGraph 学习项目。当前已完成原生 Markdown 索引、可切换检索问答、SQLite 学习记忆、可恢复的问答归档和 Gradio 三标签页。
 
 项目的当前状态、学习路线和下一步以 [PROJECT_HANDOFF.md](PROJECT_HANDOFF.md) 为准。
+
+- [当前版本需求与验收标准](docs/REQUIREMENTS.md)
+- [Python、页面、命令行与数据接口](docs/INTERFACES.md)
 
 ## 目录说明
 

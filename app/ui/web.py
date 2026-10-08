@@ -15,6 +15,7 @@ from app.application import (
     LearningAppConfig,
     QuestionAnswerAppConfig,
     create_document_indexing_service,
+    create_learning_consolidation_service,
     create_learning_service,
     create_question_answer_service,
     list_document_collection_names,
@@ -25,8 +26,13 @@ from app.documents import (
     DocumentProcessor,
     MarkdownStructureAnalysis,
 )
-from app.learning import ConceptReviewItem, LearningService
-from app.memory import DocumentPerception
+from app.learning import ConceptReviewItem, LearningService, MemoryConsolidationDraft
+from app.memory import (
+    DocumentPerception,
+    EpisodeArchiveRecord,
+    MemoryMaintenanceRecord,
+    SavedMemoryConsolidation,
+)
 from app.retrieval.retrievers import IndexedDocument
 from app.qa.service import QuestionAnswerResult, QuestionAnswerService
 
@@ -105,19 +111,23 @@ def build_web_config(
     collection_name: str,
     retriever_mode: str = "vector",
     use_semantic_memory: bool = False,
+    use_consolidated_memory: bool = False,
 ) -> QuestionAnswerAppConfig:
-    """把界面中的集合名、检索模式和语义记忆开关转换为问答配置。"""
+    """把界面中的集合名、检索模式和两类长期记忆开关转换为问答配置。"""
     if not isinstance(collection_name, str) or not collection_name.strip():
         raise ValueError("Chroma 集合名不能为空。")
     if retriever_mode not in ("vector", "bm25", "hybrid"):
         raise ValueError("检索模式必须是 vector、bm25 或 hybrid。")
     if type(use_semantic_memory) is not bool:
         raise TypeError("语义记忆开关必须是布尔值。")
+    if type(use_consolidated_memory) is not bool:
+        raise TypeError("整合记忆开关必须是布尔值。")
 
     return QuestionAnswerAppConfig(
         collection_name=collection_name.strip(),
         retriever_mode=retriever_mode,
         use_semantic_memory=use_semantic_memory,
+        use_consolidated_memory=use_consolidated_memory,
     )
 
 
@@ -143,12 +153,15 @@ def ask_in_session(
     use_semantic_memory: bool,
     session_hash: str,
     services: SessionQuestionAnswerServices,
+    *,
+    use_consolidated_memory: bool = False,
 ) -> tuple[str, str, str]:
     """执行一次界面问答，并返回答案、引用和状态展示文本。"""
     config = build_web_config(
         collection_name,
         retriever_mode,
         use_semantic_memory,
+        use_consolidated_memory,
     )
     result = services.get_or_create(session_hash, config).ask(question)
     if result.episode_id is None:
@@ -157,6 +170,8 @@ def ask_in_session(
         status = f"本轮问答已保存为情景记忆，ID={result.episode_id}。"
     if use_semantic_memory:
         status += " 已启用概念记忆辅助。"
+    if use_consolidated_memory:
+        status += " 已启用整合记忆辅助（仅使用已确认保存的摘要）。"
     return result.answer, format_citations(result), status
 
 
@@ -467,6 +482,258 @@ def get_learning_center(
     return format_learning_center(learning_service_factory(LearningAppConfig()))
 
 
+def format_memory_maintenance_preview(
+    records: list[MemoryMaintenanceRecord],
+) -> str:
+    """将只读候选记录格式化为可人工复查的 Markdown 清单。"""
+    lines = [
+        "### 记忆整理候选（只读预览）",
+        "以下记录仅供复查；当前功能不会归档、删除或修改任何记录。",
+    ]
+    if not records:
+        lines.append("没有找到早于截止时间的候选记录。")
+        return "\n".join(lines)
+
+    type_labels = {"episode": "问答", "concept": "概念", "note": "笔记"}
+    for record in records:
+        created_at = record.created_at.astimezone(timezone.utc).strftime(
+            "%Y-%m-%d %H:%M UTC"
+        )
+        lines.extend(
+            [
+                f"#### {type_labels[record.record_type]} #{record.record_id} · {created_at}",
+                f"**{record.title}**",
+                record.preview,
+            ]
+        )
+    if len(records) == 100:
+        lines.append("\n已达到单次预览上限 100 条；如需继续检查，请缩小日期范围或类型。")
+    return "\n".join(lines)
+
+
+def parse_memory_cutoff(cutoff_text: str) -> datetime:
+    """解析 UTC 日期或带时区的 ISO 日期时间。"""
+    if not isinstance(cutoff_text, str) or not cutoff_text.strip():
+        raise ValueError("请填写截止日期，例如 2026-01-01。")
+    normalized_cutoff = cutoff_text.strip()
+    try:
+        cutoff = datetime.fromisoformat(normalized_cutoff.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ValueError("日期格式无效，请使用 YYYY-MM-DD 或带时区的 ISO 日期时间。") from error
+    if len(normalized_cutoff) == 10 and cutoff.tzinfo is None:
+        return cutoff.replace(tzinfo=timezone.utc)
+    if cutoff.tzinfo is None or cutoff.utcoffset() is None:
+        raise ValueError("日期时间请包含时区，例如 2026-01-01T00:00:00+08:00。")
+    return cutoff
+
+
+def preview_learning_memory(
+    cutoff_text: str,
+    record_types: list[str] | None,
+    learning_service_factory: Callable[[LearningAppConfig], LearningService],
+) -> str:
+    """解析界面截止时间并请求学习服务返回只读候选记录。"""
+    records = learning_service_factory(LearningAppConfig()).preview_older_memories(
+        parse_memory_cutoff(cutoff_text),
+        tuple(record_types or ()),
+    )
+    return format_memory_maintenance_preview(records)
+
+
+def draft_episode_consolidation_preview(
+    cutoff_text: str,
+    learning_service_factory: Callable[[LearningAppConfig], LearningService],
+) -> tuple[str, str, list[int]]:
+    """调用学习服务生成可编辑的临时摘要、来源展示文本和来源编号。"""
+    draft: MemoryConsolidationDraft = learning_service_factory(
+        LearningAppConfig()
+    ).draft_episode_consolidation(parse_memory_cutoff(cutoff_text))
+    if not draft.source_record_ids:
+        return draft.summary, "没有关联来源问答。", []
+    source_ids = "、".join(f"#{record_id}" for record_id in draft.source_record_ids)
+    return (
+        draft.summary,
+        f"来源问答记录：{source_ids}。请核对摘要与原始记录；当前尚未保存。",
+        list(draft.source_record_ids),
+    )
+
+
+def format_saved_memory_consolidations(
+    records: list[SavedMemoryConsolidation],
+) -> str:
+    """格式化最近已确认保存的整合记忆及其来源。"""
+    if not records:
+        return "### 已保存的整合记忆\n暂无已保存的整合记忆。"
+    lines = ["### 已保存的整合记忆"]
+    for record in records:
+        created_at = record.created_at.astimezone(timezone.utc).strftime(
+            "%Y-%m-%d %H:%M UTC"
+        )
+        source_ids = "、".join(f"#{episode_id}" for episode_id in record.source_episode_ids)
+        lines.extend(
+            [
+                f"#### 整合记忆 #{record.consolidation_id} · {created_at}",
+                f"来源问答：{source_ids}",
+                record.summary,
+            ]
+        )
+    return "\n".join(lines)
+
+
+def save_learning_consolidation(
+    summary: str,
+    source_episode_ids: list[int] | None,
+    learning_service_factory: Callable[[LearningAppConfig], LearningService],
+) -> tuple[str, str]:
+    """显式保存用户编辑后的摘要，并刷新最近的整合记忆列表。"""
+    service = learning_service_factory(LearningAppConfig())
+    consolidation_id = service.save_memory_consolidation(
+        summary,
+        tuple(source_episode_ids or ()),
+    )
+    records = service.list_recent_memory_consolidations(limit=10)
+    formatted = format_saved_memory_consolidations(records)
+    return formatted, f"整合记忆已保存，ID={consolidation_id}；原问答仍保留。"
+
+
+def get_saved_memory_consolidations(
+    learning_service_factory: Callable[[LearningAppConfig], LearningService],
+) -> str:
+    """读取已保存的整合记忆。"""
+    return format_saved_memory_consolidations(
+        learning_service_factory(LearningAppConfig()).list_recent_memory_consolidations(
+            limit=10
+        )
+    )
+
+
+def format_archive_episode_choices(
+    records: list[EpisodeArchiveRecord],
+) -> list[tuple[str, int]]:
+    """以明确的数据库 ID 标记可选问答，避免只凭相似标题操作。"""
+    return [
+        (
+            f"#{record.episode_id} · "
+            f"{record.episode.created_at.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')} · "
+            f"{' '.join(record.episode.question.split())[:70]}",
+            record.episode_id,
+        )
+        for record in records
+    ]
+
+
+def format_archive_source_preview(records: list[EpisodeArchiveRecord]) -> str:
+    """展示摘要来源问答的原始问题、回答片段及当前归档状态。"""
+    if not records:
+        return "该整合记忆没有可展示的来源问答。"
+    lines = ["### 所选整合记忆的来源问答", "请逐条核对后再勾选；只会归档你勾选的记录。"]
+    for record in records:
+        state = "已归档" if record.archived_at is not None else "未归档"
+        created_at = record.episode.created_at.astimezone(timezone.utc).strftime(
+            "%Y-%m-%d %H:%M UTC"
+        )
+        answer = record.episode.answer[:300]
+        if len(record.episode.answer) > 300:
+            answer += "…（展示已截断，原文仍保留）"
+        lines.extend(
+            [
+                f"#### 问答 #{record.episode_id} · {created_at} · {state}",
+                f"问题：{record.episode.question}\n",
+                f"回答预览：{answer}",
+            ]
+        )
+    return "\n".join(lines)
+
+
+def format_archived_episode_preview(records: list[EpisodeArchiveRecord]) -> str:
+    """展示归档区，恢复时仍以原问答 ID 为准。"""
+    if not records:
+        return "### 已归档问答\n暂无已归档问答。"
+    lines = ["### 已归档问答（最近 100 条）"]
+    for record in records:
+        archived_at = (
+            record.archived_at.astimezone(timezone.utc).strftime(
+                "%Y-%m-%d %H:%M UTC"
+            )
+            if record.archived_at is not None
+            else "未知时间"
+        )
+        lines.append(
+            f"- #{record.episode_id} · 归档于 {archived_at} · "
+            f"{record.episode.question[:100]}"
+        )
+    return "\n".join(lines)
+
+
+def get_episode_archive_overview(
+    learning_service_factory: Callable[[LearningAppConfig], LearningService],
+) -> tuple[list[tuple[str, int]], str, list[tuple[str, int]]]:
+    """刷新摘要选择项和可恢复的已归档问答。"""
+    service = learning_service_factory(LearningAppConfig())
+    consolidations = service.list_recent_memory_consolidations(limit=100)
+    consolidation_choices = [
+        (
+            f"整合记忆 #{item.consolidation_id} · "
+            f"{item.created_at.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')} · "
+            f"{' '.join(item.summary.split())[:60]}",
+            item.consolidation_id,
+        )
+        for item in consolidations
+    ]
+    archived = service.list_archived_episodes(limit=100)
+    return (
+        consolidation_choices,
+        format_archived_episode_preview(archived),
+        format_archive_episode_choices(archived),
+    )
+
+
+def get_episode_archive_sources(
+    consolidation_id: int,
+    learning_service_factory: Callable[[LearningAppConfig], LearningService],
+) -> tuple[str, list[tuple[str, int]]]:
+    """读取一条摘要的来源记录；已归档记录展示但不再可勾选。"""
+    records = learning_service_factory(
+        LearningAppConfig()
+    ).list_consolidation_source_episodes(consolidation_id)
+    return (
+        format_archive_source_preview(records),
+        format_archive_episode_choices(
+            [record for record in records if record.archived_at is None]
+        ),
+    )
+
+
+def archive_learning_episodes(
+    consolidation_id: int,
+    episode_ids: list[int] | None,
+    confirmed: bool,
+    session_hash: str,
+    learning_service_factory: Callable[[LearningAppConfig], LearningService],
+    services: SessionQuestionAnswerServices,
+) -> str:
+    """执行显式归档，并清空当前浏览器会话的工作记忆。"""
+    if confirmed is not True:
+        raise ValueError("请先勾选确认归档。")
+    if not episode_ids:
+        raise ValueError("请至少选择一条来源问答。")
+    if not isinstance(session_hash, str) or not session_hash.strip():
+        raise ValueError("浏览器会话 ID 不能为空。")
+    service = learning_service_factory(LearningAppConfig())
+    service.archive_episodes(consolidation_id, tuple(episode_ids))
+    try:
+        services.clear(session_hash)
+    except Exception as error:
+        return (
+            f"已归档 {len(episode_ids)} 条问答；但清空当前会话工作记忆失败：{error}。"
+            "请点击问答页的“新对话”后再提问。"
+        )
+    return (
+        f"已归档 {len(episode_ids)} 条问答，原文和引用仍可恢复；"
+        "当前浏览器会话的工作记忆已清空。其他已打开的会话请各自开启新对话。"
+    )
+
+
 def save_learning_note(
     content: str,
     document_id: str | None,
@@ -520,6 +787,7 @@ def handle_ask(
     collection_name: str,
     retriever_mode: str,
     use_semantic_memory: bool,
+    use_consolidated_memory: bool,
     request: gr.Request,
 ) -> tuple[str, str, str]:
     """把 Gradio 事件转换为带检索模式的服务层问答调用。"""
@@ -531,6 +799,7 @@ def handle_ask(
             use_semantic_memory,
             _session_hash(request),
             _services,
+            use_consolidated_memory=use_consolidated_memory,
         )
     except Exception as error:
         return "", "", f"问答失败：{error}"
@@ -680,6 +949,228 @@ def handle_refresh_learning() -> tuple[str, str, str, str]:
         return "", "", "", f"读取学习记录失败：{error}"
 
 
+def handle_preview_learning_memory(
+    cutoff_text: str,
+    record_types: list[str] | None,
+) -> tuple[str, str]:
+    """处理记忆整理预览请求；异常只反馈给页面，不触碰持久化数据。"""
+    try:
+        preview = preview_learning_memory(
+            cutoff_text,
+            record_types,
+            create_learning_service,
+        )
+        return preview, "候选清单已生成；本次操作为只读预览。"
+    except Exception as error:
+        return "", f"生成记忆整理预览失败：{error}"
+
+
+def handle_draft_episode_consolidation(
+    cutoff_text: str,
+) -> tuple[str, str, list[int], str]:
+    """仅在用户点击整合按钮时调用聊天模型生成临时草稿。"""
+    try:
+        summary, sources, source_ids = draft_episode_consolidation_preview(
+            cutoff_text,
+            create_learning_consolidation_service,
+        )
+        return summary, sources, source_ids, "草稿已生成；修改并确认后才会保存。"
+    except Exception as error:
+        return "", "", [], f"生成问答整合草稿失败：{error}"
+
+
+def handle_save_memory_consolidation(
+    summary: str,
+    source_episode_ids: list[int] | None,
+) -> tuple[str, str]:
+    """处理用户明确确认的摘要保存请求。"""
+    try:
+        return save_learning_consolidation(
+            summary,
+            source_episode_ids,
+            create_learning_service,
+        )
+    except Exception as error:
+        return "", f"保存整合记忆失败：{error}"
+
+
+def handle_refresh_memory_consolidations() -> str:
+    """刷新已保存整合记忆的只读展示。"""
+    try:
+        return get_saved_memory_consolidations(create_learning_service)
+    except Exception as error:
+        return f"读取已保存整合记忆失败：{error}"
+
+
+def handle_refresh_episode_archive() -> tuple[
+    gr.Dropdown, str, gr.CheckboxGroup, str, gr.Dropdown, gr.Checkbox, str
+]:
+    """刷新归档控制区，同时撤销此前的勾选和确认。"""
+    try:
+        consolidation_choices, archived_text, restore_choices = (
+            get_episode_archive_overview(create_learning_service)
+        )
+        return (
+            gr.Dropdown(choices=consolidation_choices, value=None),
+            "先选择一条已保存的整合记忆。",
+            gr.CheckboxGroup(choices=[], value=[]),
+            archived_text,
+            gr.Dropdown(choices=restore_choices, value=None),
+            gr.Checkbox(value=False),
+            "归档与恢复清单已刷新。",
+        )
+    except Exception as error:
+        return (
+            gr.Dropdown(choices=[], value=None),
+            "",
+            gr.CheckboxGroup(choices=[], value=[]),
+            "",
+            gr.Dropdown(choices=[], value=None),
+            gr.Checkbox(value=False),
+            f"刷新归档清单失败：{error}",
+        )
+
+
+def handle_select_archive_consolidation(
+    consolidation_id: int | None,
+) -> tuple[str, gr.CheckboxGroup, gr.Checkbox, str]:
+    """切换摘要时重新读取来源，清除旧摘要的选择和确认。"""
+    if consolidation_id is None:
+        return (
+            "先选择一条已保存的整合记忆。",
+            gr.CheckboxGroup(choices=[], value=[]),
+            gr.Checkbox(value=False),
+            "",
+        )
+    try:
+        preview, choices = get_episode_archive_sources(
+            consolidation_id, create_learning_service
+        )
+        return (
+            preview,
+            gr.CheckboxGroup(choices=choices, value=[]),
+            gr.Checkbox(value=False),
+            "来源问答已加载；已归档记录不可再次勾选。",
+        )
+    except Exception as error:
+        return (
+            "",
+            gr.CheckboxGroup(choices=[], value=[]),
+            gr.Checkbox(value=False),
+            f"读取摘要来源失败：{error}",
+        )
+
+
+def handle_archive_selection_change() -> gr.Checkbox:
+    """选择的问答发生变化时，要求重新确认当前这一组编号。"""
+    return gr.Checkbox(value=False)
+
+
+def handle_archive_selected_episodes(
+    consolidation_id: int | None,
+    episode_ids: list[int] | None,
+    confirmed: bool,
+    request: gr.Request,
+) -> tuple:
+    """确认归档后刷新两侧清单和学习记录，并清空当前问答展示。"""
+    if consolidation_id is None:
+        return (
+            *([gr.update()] * 4), gr.Checkbox(value=False), gr.update(),
+            "请先选择一条已保存的整合记忆。", *([gr.update()] * 4),
+        )
+    try:
+        session_hash = _session_hash(request)
+        status = archive_learning_episodes(
+            consolidation_id,
+            episode_ids,
+            confirmed,
+            session_hash,
+            create_learning_service,
+            _services,
+        )
+    except Exception as error:
+        return (
+            *([gr.update()] * 4), gr.Checkbox(value=False), gr.update(),
+            f"归档未执行：{error}", *([gr.update()] * 4),
+        )
+
+    try:
+        preview, choices = get_episode_archive_sources(
+            consolidation_id, create_learning_service
+        )
+        _, archived_text, restore_choices = get_episode_archive_overview(
+            create_learning_service
+        )
+        records = format_learning_center(
+            create_learning_service(LearningAppConfig())
+        )[2]
+    except Exception as error:
+        return (
+            *([gr.update()] * 4), gr.Checkbox(value=False), gr.update(),
+            f"{status} 但刷新页面清单失败：{error}", "", "", "",
+            "归档已完成；当前问答展示已清空。",
+        )
+    return (
+        preview,
+        gr.CheckboxGroup(choices=choices, value=[]),
+        archived_text,
+        gr.Dropdown(choices=restore_choices, value=None),
+        gr.Checkbox(value=False),
+        records,
+        status,
+        "",
+        "",
+        "",
+        "归档后已清空当前问答展示；下一轮从新的会话工作记忆开始。",
+    )
+
+
+def handle_restore_archived_episode(
+    episode_id: int | None,
+    consolidation_id: int | None,
+) -> tuple:
+    """按原 ID 恢复问答，更新归档区和当前选中摘要的来源。"""
+    if episode_id is None:
+        return (
+            *([gr.update()] * 4), gr.Checkbox(value=False), gr.update(),
+            "请先选择一条已归档问答。",
+        )
+    try:
+        service = create_learning_service(LearningAppConfig())
+        service.restore_episode(episode_id)
+    except Exception as error:
+        return (
+            *([gr.update()] * 4), gr.Checkbox(value=False), gr.update(),
+            f"恢复未执行：{error}",
+        )
+
+    try:
+        _, archived_text, restore_choices = get_episode_archive_overview(
+            create_learning_service
+        )
+        if consolidation_id is None:
+            preview, choices = "先选择一条已保存的整合记忆。", []
+        else:
+            preview, choices = get_episode_archive_sources(
+                consolidation_id, create_learning_service
+            )
+        records = format_learning_center(service)[2]
+    except Exception as error:
+        return (
+            *([gr.update()] * 4), gr.Checkbox(value=False), gr.update(),
+            f"问答 #{episode_id} 已恢复，但刷新页面清单失败：{error}",
+        )
+    return (
+        preview,
+        gr.CheckboxGroup(choices=choices, value=[]),
+        archived_text,
+        gr.Dropdown(choices=restore_choices, value=None),
+        gr.Checkbox(value=False),
+        records,
+        f"问答 #{episode_id} 已按原编号恢复；原文和引用未改变。",
+    )
+
+
 def handle_save_note(
     content: str,
     document_id: str | None,
@@ -826,6 +1317,14 @@ def create_demo() -> gr.Blocks:
                         "切换后会开始新的会话工作记忆。"
                     ),
                 )
+                use_consolidated_memory = gr.Checkbox(
+                    label="使用已确认保存的整合记忆辅助理解问题",
+                    value=False,
+                    info=(
+                        "使用学习中心保存的摘要帮助理解学习背景；"
+                        "切换后再次提问会开始新的会话工作记忆。"
+                    ),
+                )
                 question = gr.Textbox(
                     label="问题",
                     placeholder="例如：HashMap 链表达到什么条件会树化？",
@@ -857,6 +1356,73 @@ def create_demo() -> gr.Blocks:
                     save_concept = gr.Button("保存概念")
                 show_concept_review = gr.Button("生成概念复习清单")
                 concept_review = gr.Markdown("")
+                with gr.Accordion("记忆整理与选择性遗忘", open=False):
+                    gr.Markdown(
+                        "先按时间复查问答并保存经你确认的整合摘要；随后才可逐条选择"
+                        "该摘要覆盖的原问答进行可恢复归档。概念和笔记仍只支持预览。"
+                    )
+                    memory_cutoff = gr.Textbox(
+                        label="筛选早于此时间的记录（UTC 日期或带时区时间）",
+                        placeholder="例如：2026-01-01",
+                    )
+                    memory_record_types = gr.CheckboxGroup(
+                        choices=[
+                            ("问答历史", "episode"),
+                            ("结构化概念", "concept"),
+                            ("学习笔记", "note"),
+                        ],
+                        value=["episode", "concept", "note"],
+                        label="复查哪些记录",
+                    )
+                    preview_memory = gr.Button("预览候选记录")
+                    memory_preview = gr.Markdown("")
+                    memory_maintenance_status = gr.Markdown("")
+                    gr.Markdown(
+                        "可额外将截止时间之前最多 20 条问答内容发送给项目配置的聊天模型，"
+                        "生成未保存的整合草稿；原问答不会被改动。"
+                    )
+                    draft_consolidation = gr.Button("生成问答整合草稿")
+                    consolidation_draft = gr.Textbox(
+                        label="整合草稿（可编辑；保存前请检查）",
+                        lines=8,
+                    )
+                    consolidation_sources = gr.Markdown("")
+                    consolidation_source_ids = gr.State([])
+                    consolidation_status = gr.Markdown("")
+                    save_consolidation = gr.Button("确认保存整合记忆")
+                    refresh_consolidations = gr.Button("刷新已保存整合记忆")
+                    saved_consolidations = gr.Markdown(
+                        "点击“刷新已保存整合记忆”查看已保存内容。"
+                    )
+                    gr.Markdown(
+                        "### 归档与恢复\n归档不会删除原问答、引用或整合摘要；"
+                        "只有已保存摘要的来源问答可被归档。"
+                    )
+                    refresh_archive = gr.Button("刷新可归档摘要与归档区")
+                    archive_consolidation = gr.Dropdown(
+                        label="选择已保存的整合记忆",
+                        choices=[],
+                        value=None,
+                    )
+                    archive_sources = gr.Markdown("先刷新并选择一条已保存的整合记忆。")
+                    archive_episode_ids = gr.CheckboxGroup(
+                        label="逐条勾选要归档的来源问答",
+                        choices=[],
+                        value=[],
+                    )
+                    archive_confirmation = gr.Checkbox(
+                        label="我已核对问答编号，确认归档所选记录（可恢复）",
+                        value=False,
+                    )
+                    archive_selected = gr.Button("归档选中问答", variant="stop")
+                    archived_episodes = gr.Markdown("点击上方刷新按钮查看归档区。")
+                    restore_episode_id = gr.Dropdown(
+                        label="选择要恢复的已归档问答 ID",
+                        choices=[],
+                        value=None,
+                    )
+                    restore_episode = gr.Button("恢复所选问答")
+                    archive_status = gr.Markdown("")
                 export_report = gr.Button("导出学习报告")
                 report_file = gr.File(label="学习报告下载", interactive=False)
                 learning_status = gr.Markdown("")
@@ -866,6 +1432,7 @@ def create_demo() -> gr.Blocks:
             collection_name,
             retriever_mode,
             use_semantic_memory,
+            use_consolidated_memory,
         ]
         event_outputs = [answer, citations, question_status]
         index_button.click(
@@ -953,6 +1520,86 @@ def create_demo() -> gr.Blocks:
         show_concept_review.click(
             handle_show_concept_review,
             outputs=[concept_review],
+        )
+        preview_memory.click(
+            handle_preview_learning_memory,
+            inputs=[memory_cutoff, memory_record_types],
+            outputs=[memory_preview, memory_maintenance_status],
+        )
+        draft_consolidation.click(
+            handle_draft_episode_consolidation,
+            inputs=[memory_cutoff],
+            outputs=[
+                consolidation_draft,
+                consolidation_sources,
+                consolidation_source_ids,
+                consolidation_status,
+            ],
+        )
+        save_consolidation.click(
+            handle_save_memory_consolidation,
+            inputs=[consolidation_draft, consolidation_source_ids],
+            outputs=[saved_consolidations, consolidation_status],
+        )
+        refresh_consolidations.click(
+            handle_refresh_memory_consolidations,
+            outputs=[saved_consolidations],
+        )
+        refresh_archive.click(
+            handle_refresh_episode_archive,
+            outputs=[
+                archive_consolidation,
+                archive_sources,
+                archive_episode_ids,
+                archived_episodes,
+                restore_episode_id,
+                archive_confirmation,
+                archive_status,
+            ],
+        )
+        archive_consolidation.change(
+            handle_select_archive_consolidation,
+            inputs=[archive_consolidation],
+            outputs=[
+                archive_sources,
+                archive_episode_ids,
+                archive_confirmation,
+                archive_status,
+            ],
+        )
+        archive_episode_ids.change(
+            handle_archive_selection_change,
+            outputs=[archive_confirmation],
+        )
+        archive_selected.click(
+            handle_archive_selected_episodes,
+            inputs=[archive_consolidation, archive_episode_ids, archive_confirmation],
+            outputs=[
+                archive_sources,
+                archive_episode_ids,
+                archived_episodes,
+                restore_episode_id,
+                archive_confirmation,
+                learning_records,
+                archive_status,
+                question,
+                answer,
+                citations,
+                question_status,
+            ],
+        )
+        restore_episode.click(
+            handle_restore_archived_episode,
+            inputs=[restore_episode_id, archive_consolidation],
+            outputs=[
+                archive_sources,
+                archive_episode_ids,
+                archived_episodes,
+                restore_episode_id,
+                archive_confirmation,
+                learning_records,
+                archive_status,
+            ],
         )
         export_report.click(
             handle_export_report,

@@ -52,6 +52,9 @@ class QuestionAnswerService:
         semantic_memory_store: MemoryStore | None = None,
         semantic_memory_max_concepts: int = 3,
         semantic_memory_max_characters: int = 1500,
+        consolidated_memory_store: MemoryStore | None = None,
+        consolidated_memory_max_records: int = 3,
+        consolidated_memory_max_characters: int = 1500,
     ) -> None:
         """创建问答服务并编译一次可复用的 LangGraph。
 
@@ -71,6 +74,9 @@ class QuestionAnswerService:
             semantic_memory_store=semantic_memory_store,
             semantic_memory_max_concepts=semantic_memory_max_concepts,
             semantic_memory_max_characters=semantic_memory_max_characters,
+            consolidated_memory_store=consolidated_memory_store,
+            consolidated_memory_max_records=consolidated_memory_max_records,
+            consolidated_memory_max_characters=consolidated_memory_max_characters,
         )
 
     def ask(self, question: str) -> QuestionAnswerResult:

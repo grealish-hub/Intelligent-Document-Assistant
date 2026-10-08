@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from app.application import (
     DocumentIndexingAppConfig,
@@ -12,13 +14,21 @@ from app.application import (
     QuestionAnswerAppConfig,
 )
 from app.documents import DocumentDeletionResult, DocumentIndexingResult
-from app.learning import LearningSuggestion, build_concept_review_items
+from app.learning import (
+    LearningService,
+    LearningSuggestion,
+    MemoryConsolidationDraft,
+    build_concept_review_items,
+)
 from app.memory import (
     DocumentPerception,
     EpisodeCitation,
     LearningNote,
     LearningProgress,
+    MemoryStore,
+    MemoryMaintenanceRecord,
     QuestionAnswerEpisode,
+    SavedMemoryConsolidation,
     SemanticConcept,
 )
 from app.qa.service import AnswerCitation, QuestionAnswerResult
@@ -26,20 +36,33 @@ from app.retrieval.retrievers import IndexedDocument
 from app.ui.web import (
     MARKDOWN_SPLIT_MODE_CHOICES,
     SessionQuestionAnswerServices,
+    archive_learning_episodes,
     ask_in_session,
     analyze_uploaded_markdown,
     build_web_config,
     create_demo,
     delete_indexed_document,
+    draft_episode_consolidation_preview,
+    get_saved_memory_consolidations,
     export_learning_report,
     get_collection_catalog,
     get_collection_name_choices,
     get_document_perception_display,
     get_concept_review,
     get_learning_center,
+    get_episode_archive_overview,
+    get_episode_archive_sources,
+    preview_learning_memory,
     handle_analyze_markdown,
+    handle_ask,
+    handle_archive_selected_episodes,
+    handle_archive_selection_change,
+    handle_refresh_episode_archive,
+    handle_restore_archived_episode,
+    handle_select_archive_consolidation,
     index_uploaded_markdown,
     save_learning_concept,
+    save_learning_consolidation,
     save_learning_note,
 )
 
@@ -124,6 +147,9 @@ class FakeLearningService:
         self.concepts: list[SemanticConcept] = []
         self.episodes: list[QuestionAnswerEpisode] = []
         self.perceptions: dict[str, DocumentPerception] = {}
+        self.maintenance_records: list[MemoryMaintenanceRecord] = []
+        self.consolidation_draft = MemoryConsolidationDraft("草稿摘要", ())
+        self.saved_consolidations: list[SavedMemoryConsolidation] = []
 
     def get_progress(self) -> LearningProgress:
         return LearningProgress(2, 3, len(self.notes), len(self.concepts))
@@ -147,6 +173,44 @@ class FakeLearningService:
 
     def get_concept_review_items(self, limit: int = 3):
         return build_concept_review_items(self.concepts, limit)
+
+    def preview_older_memories(
+        self,
+        before: datetime,
+        record_types: tuple[str, ...] | list[str],
+        limit: int = 100,
+    ) -> list[MemoryMaintenanceRecord]:
+        return [
+            item
+            for item in self.maintenance_records
+            if item.record_type in record_types and item.created_at < before
+        ][:limit]
+
+    def draft_episode_consolidation(self, before: datetime, limit: int = 20):
+        return self.consolidation_draft
+
+    def save_memory_consolidation(
+        self,
+        summary: str,
+        source_episode_ids: tuple[int, ...] | list[int],
+        created_at: datetime | None = None,
+    ) -> int:
+        if not summary.strip() or not source_episode_ids:
+            raise ValueError("总结和来源编号不能为空")
+        consolidation_id = len(self.saved_consolidations) + 1
+        self.saved_consolidations.insert(
+            0,
+            SavedMemoryConsolidation(
+                consolidation_id,
+                summary,
+                tuple(source_episode_ids),
+                created_at or datetime.now(timezone.utc),
+            ),
+        )
+        return consolidation_id
+
+    def list_recent_memory_consolidations(self, limit: int = 10):
+        return self.saved_consolidations[:limit]
 
     def record_note(self, content: str, document_id: str | None = None) -> int:
         self.notes.insert(
@@ -172,6 +236,8 @@ class FakeLearningService:
 def main() -> None:
     """运行不创建浏览器、模型或向量库的界面适配测试。"""
     test_markdown_analysis_adapter()
+    test_consolidated_memory_switch()
+    test_episode_archive_ui_flow()
 
     created_services: list[FakeQuestionAnswerService] = []
     received_configs: list[QuestionAnswerAppConfig] = []
@@ -420,6 +486,69 @@ def main() -> None:
     assert "2026-09-22 09:30 UTC" in records
     assert "`测试文档.md` · 测试章节 · 块 2" in records
     assert "**引用**：暂无引用。" in records
+    learning_service.maintenance_records = [
+        MemoryMaintenanceRecord(
+            "episode",
+            7,
+            "旧问题",
+            "旧回答",
+            datetime(2026, 8, 1, tzinfo=timezone.utc),
+        ),
+        MemoryMaintenanceRecord(
+            "note",
+            4,
+            "学习笔记",
+            "旧笔记内容",
+            datetime(2026, 9, 1, tzinfo=timezone.utc),
+        ),
+    ]
+    maintenance_preview = preview_learning_memory(
+        "2026-09-10", ["episode", "note"], create_fake_learning_service
+    )
+    assert "只读预览" in maintenance_preview
+    assert "问答 #7" in maintenance_preview
+    assert "旧问题" in maintenance_preview
+    assert "笔记 #4" in maintenance_preview
+    assert "不会归档、删除或修改" in maintenance_preview
+    note_only_preview = preview_learning_memory(
+        "2026-09-10", ["note"], create_fake_learning_service
+    )
+    assert "旧笔记内容" in note_only_preview
+    assert "旧问题" not in note_only_preview
+    assert "没有找到早于截止时间" in preview_learning_memory(
+        "2026-07-01", ["episode"], create_fake_learning_service
+    )
+    learning_service.consolidation_draft = MemoryConsolidationDraft(
+        "核心结论：答案应对照检索资料。", (7, 9)
+    )
+    consolidation_text, consolidation_sources, consolidation_source_ids = draft_episode_consolidation_preview(
+        "2026-09-10", create_fake_learning_service
+    )
+    assert consolidation_text.startswith("核心结论")
+    assert "来源问答记录：#7、#9" in consolidation_sources
+    assert consolidation_source_ids == [7, 9]
+    assert "核心结论：答案应对照检索资料。" in consolidation_text
+    assert "尚未保存" in consolidation_sources
+    saved_text, save_status = save_learning_consolidation(
+        "我检查后的整合结论。",
+        consolidation_source_ids,
+        create_fake_learning_service,
+    )
+    assert "我检查后的整合结论。" in saved_text
+    assert "来源问答：#7、#9" in saved_text
+    assert "原问答仍保留" in save_status
+    assert "我检查后的整合结论。" in get_saved_memory_consolidations(
+        create_fake_learning_service
+    )
+    for invalid_cutoff in ("", "not-a-date", "2026-01-01T12:00:00"):
+        try:
+            preview_learning_memory(
+                invalid_cutoff, ["episode"], create_fake_learning_service
+            )
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("空日期、无效日期或不带时区的时间应被拒绝。")
     empty_note, overview, _, records = save_learning_note(
         "理解了工作记忆", "doc-interview", create_fake_learning_service
     )
@@ -445,6 +574,51 @@ def main() -> None:
     assert report_path.name.startswith("learning_report_")
 
     print("Gradio 界面适配离线测试通过。")
+
+
+def test_consolidated_memory_switch() -> None:
+    """验证开关默认值、页面事件转发和切换时的会话服务隔离。"""
+    configs: list[QuestionAnswerAppConfig] = []
+    created: list[FakeQuestionAnswerService] = []
+
+    def factory(config: QuestionAnswerAppConfig) -> FakeQuestionAnswerService:
+        configs.append(config)
+        service = FakeQuestionAnswerService(episode_id=len(created) + 1)
+        created.append(service)
+        return service
+
+    services = SessionQuestionAnswerServices(factory)
+    assert build_web_config("test").use_consolidated_memory is False
+    enabled_config = build_web_config("test", use_consolidated_memory=True)
+    assert enabled_config.use_consolidated_memory is True
+    assert enabled_config.use_semantic_memory is False
+    try:
+        build_web_config("test", use_consolidated_memory="yes")  # type: ignore[arg-type]
+    except TypeError as error:
+        assert str(error) == "整合记忆开关必须是布尔值。"
+    else:
+        raise AssertionError("整合记忆开关应拒绝非布尔值。")
+
+    for index, enabled in enumerate((False, True, True, False)):
+        _, _, status = ask_in_session(
+            f"问题{index}", "test", "vector", False, "session-switch", services,
+            use_consolidated_memory=enabled,
+        )
+        assert ("已启用整合记忆辅助" in status) is enabled
+    assert [config.use_consolidated_memory for config in configs] == [False, True, False]
+    assert [service.questions for service in created] == [
+        ["问题0"], ["问题1", "问题2"], ["问题3"],
+    ]
+
+    # 真实页面事件入口也必须传递新开关，不能仅在配置适配器中生效。
+    with patch("app.ui.web._services", services):
+        answer, _, status = handle_ask(
+            "页面提交", "test", "vector", False, True,
+            request=SimpleNamespace(session_hash="callback-session"),  # type: ignore[arg-type]
+        )
+    assert answer == "回答：页面提交"
+    assert configs[-1].use_consolidated_memory is True
+    assert "已启用整合记忆辅助" in status
 
 
 def test_markdown_analysis_adapter() -> None:
@@ -506,6 +680,100 @@ def test_markdown_analysis_adapter() -> None:
         "markdown_headings": "按 Markdown 标题切分",
         "plain_text": "按纯文本切分",
     }
+
+
+def test_episode_archive_ui_flow() -> None:
+    """模拟页面归档与恢复：确认、来源校验、会话隔离及清单刷新。"""
+    with TemporaryDirectory() as temporary_directory:
+        memory_store = MemoryStore(Path(temporary_directory) / "memory.db")
+        learning_service = LearningService(memory_store)
+        learning_service.initialize()
+        old_time = datetime(2026, 9, 1, tzinfo=timezone.utc)
+        source_id = memory_store.save_episode(
+            QuestionAnswerEpisode("已整合的问题", "原回答", (), old_time)
+        )
+        other_id = memory_store.save_episode(
+            QuestionAnswerEpisode("未整合的问题", "不能归档", (), old_time)
+        )
+        consolidation_id = learning_service.save_memory_consolidation(
+            "我确认过的摘要", (source_id,), old_time
+        )
+
+        def learning_factory(config: LearningAppConfig) -> LearningService:
+            return learning_service
+
+        consolidation_choices, archived_text, restore_choices = (
+            get_episode_archive_overview(learning_factory)
+        )
+        assert consolidation_choices[0][1] == consolidation_id
+        assert "暂无已归档问答" in archived_text
+        assert restore_choices == []
+        source_preview, source_choices = get_episode_archive_sources(
+            consolidation_id, learning_factory
+        )
+        assert "已整合的问题" in source_preview
+        assert [choice[1] for choice in source_choices] == [source_id]
+
+        session_a = FakeQuestionAnswerService(episode_id=1)
+        session_b = FakeQuestionAnswerService(episode_id=2)
+        qa_services = SessionQuestionAnswerServices(
+            lambda config: session_a if config.collection_name == "a" else session_b
+        )
+        qa_services.get_or_create("session-a", QuestionAnswerAppConfig(collection_name="a"))
+        qa_services.get_or_create("session-b", QuestionAnswerAppConfig(collection_name="b"))
+        request = SimpleNamespace(session_hash="session-a")
+        with patch("app.ui.web.create_learning_service", learning_factory), patch(
+            "app.ui.web._services", qa_services
+        ):
+            refreshed = handle_refresh_episode_archive()
+            assert "清单已刷新" in refreshed[6]
+            assert refreshed[5].value is False
+            selected = handle_select_archive_consolidation(consolidation_id)
+            assert "已整合的问题" in selected[0]
+            assert selected[2].value is False
+            assert handle_archive_selection_change().value is False
+            assert "请先选择" in handle_restore_archived_episode(
+                None, consolidation_id
+            )[6]
+
+            no_confirmation = handle_archive_selected_episodes(
+                consolidation_id, [source_id], False, request  # type: ignore[arg-type]
+            )
+            assert "归档未执行" in no_confirmation[6]
+            no_selection = handle_archive_selected_episodes(
+                consolidation_id, [], True, request  # type: ignore[arg-type]
+            )
+            assert "至少选择" in no_selection[6]
+            unrelated = handle_archive_selected_episodes(
+                consolidation_id, [other_id], True, request  # type: ignore[arg-type]
+            )
+            assert "归档未执行" in unrelated[6]
+            assert learning_service.list_archived_episodes() == []
+            assert session_a.clear_count == 0
+
+            archived_result = handle_archive_selected_episodes(
+                consolidation_id, [source_id], True, request  # type: ignore[arg-type]
+            )
+            assert "已归档 1 条问答" in archived_result[6]
+            assert "已归档" in archived_result[0]
+            assert "未整合的问题" in archived_result[5]
+            assert "已整合的问题" not in archived_result[5]
+            assert archived_result[7:10] == ("", "", "")
+            assert session_a.clear_count == 1
+            assert session_b.clear_count == 0
+            assert [record.episode_id for record in learning_service.list_archived_episodes()] == [source_id]
+            assert get_episode_archive_sources(consolidation_id, learning_factory)[1] == []
+
+            restored_result = handle_restore_archived_episode(source_id, consolidation_id)
+            assert "已按原编号恢复" in restored_result[6]
+            assert "已整合的问题" in restored_result[5]
+            assert learning_service.list_archived_episodes() == []
+            assert [choice[1] for choice in get_episode_archive_sources(
+                consolidation_id, learning_factory
+            )[1]] == [source_id]
+            assert session_a.clear_count == 1
+
+    print("页面问答归档与恢复适配测试通过。")
 
 
 if __name__ == "__main__":

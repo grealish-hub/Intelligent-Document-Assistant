@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from langchain_core.documents import Document
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
 
 from app.learning import (
     LearningService,
@@ -74,6 +75,8 @@ def main() -> None:
     test_concept_review_items()
     test_learning_report()
     test_learning_service()
+    test_memory_consolidation_draft_service()
+    test_episode_archive_service_and_report()
     test_document_perception_service()
     test_semantic_concept_service()
 
@@ -261,6 +264,100 @@ def test_learning_service() -> None:
         )
 
     print("学习支持应用服务测试通过。")
+
+
+def test_memory_consolidation_draft_service() -> None:
+    """验证问答整合只生成带来源 ID 的临时草稿，不改动原始学习记录。"""
+    cutoff = datetime(2026, 9, 20, tzinfo=timezone.utc)
+    with TemporaryDirectory() as temporary_directory:
+        memory_store = MemoryStore(Path(temporary_directory) / "memory.db")
+        model = FakeListChatModel(responses=["核心结论：先检索资料，再核对引用。"])
+        service = LearningService(memory_store, consolidation_model=model)
+        service.initialize()
+        old_id = memory_store.save_episode(
+            QuestionAnswerEpisode(
+                "回答应依据什么？",
+                "回答以检索资料为依据，并提供引用。",
+                (),
+                datetime(2026, 9, 1, tzinfo=timezone.utc),
+            )
+        )
+        memory_store.save_episode(
+            QuestionAnswerEpisode(
+                "较新的问题",
+                "较新的回答",
+                (),
+                datetime(2026, 9, 21, tzinfo=timezone.utc),
+            )
+        )
+
+        draft = service.draft_episode_consolidation(cutoff)
+        assert draft.summary == "核心结论：先检索资料，再核对引用。"
+        assert draft.source_record_ids == (old_id,)
+        assert service.list_recent_memory_consolidations() == []
+        consolidation_id = service.save_memory_consolidation(
+            "经我修改并确认的总结。",
+            draft.source_record_ids,
+            created_at=cutoff,
+        )
+        saved = service.list_recent_memory_consolidations()
+        assert len(saved) == 1
+        assert saved[0].consolidation_id == consolidation_id
+        assert saved[0].summary == "经我修改并确认的总结。"
+        assert saved[0].source_episode_ids == (old_id,)
+        assert service.get_progress() == LearningProgress(0, 2, 0, 0)
+        assert [episode.question for episode in service.list_recent_episodes()] == [
+            "较新的问题",
+            "回答应依据什么？",
+        ]
+
+        no_model_service = LearningService(MemoryStore(Path(temporary_directory) / "empty.db"))
+        no_model_service.initialize()
+        empty_draft = no_model_service.draft_episode_consolidation(cutoff)
+        assert empty_draft.source_record_ids == ()
+        assert "没有问答记录" in empty_draft.summary
+
+        for invalid_limit in (0, 21):
+            try:
+                service.draft_episode_consolidation(cutoff, invalid_limit)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("整合草稿条数应限定在 1 到 20 条。")
+
+    print("问答记忆整合草稿测试通过。")
+
+
+def test_episode_archive_service_and_report() -> None:
+    """学习服务归档后，近期报告只导出活跃问答，累计进度不变。"""
+    old_time = datetime(2026, 9, 1, tzinfo=timezone.utc)
+    cutoff = datetime(2026, 9, 10, tzinfo=timezone.utc)
+    with TemporaryDirectory() as temporary_directory:
+        memory_store = MemoryStore(Path(temporary_directory) / "memory.db")
+        service = LearningService(memory_store)
+        service.initialize()
+        episode = QuestionAnswerEpisode("旧问题", "旧回答", (), old_time)
+        episode_id = memory_store.save_episode(episode)
+        consolidation_id = service.save_memory_consolidation(
+            "用户确认的摘要", (episode_id,), cutoff
+        )
+        assert service.list_consolidation_source_episodes(consolidation_id)[0].episode_id == episode_id
+
+        service.archive_episodes(consolidation_id, (episode_id,), cutoff)
+        assert service.list_recent_episodes() == []
+        assert service.list_archived_episodes()[0].episode == episode
+        assert service.preview_older_memories(cutoff, ("episode",)) == []
+        assert service.get_progress().question_count == 1
+        report_path = service.export_report(Path(temporary_directory) / "archived.json")
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        assert report["recent_records"]["episodes"] == []
+        assert report["progress"]["question_count"] == 1
+
+        service.restore_episode(episode_id)
+        assert service.list_recent_episodes() == [episode]
+        assert service.list_archived_episodes() == []
+
+    print("学习服务归档与报告读取边界测试通过。")
 
 
 def test_document_perception_service() -> None:

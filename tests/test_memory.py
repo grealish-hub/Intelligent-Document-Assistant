@@ -4,15 +4,19 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 
 from app.memory import (
     DocumentPerception,
+    EpisodeArchiveRecord,
     EpisodeCitation,
     LearningNote,
     LearningProgress,
+    MemoryMaintenanceRecord,
     MemoryStore,
     QuestionAnswerEpisode,
+    SavedMemoryConsolidation,
     SemanticConcept,
     WorkingMemory,
     WorkingMemoryTurn,
@@ -86,6 +90,9 @@ def main() -> None:
     test_semantic_memory()
     test_document_perception()
     test_learning_notes()
+    test_memory_maintenance_preview()
+    test_episode_archive_migration()
+    test_episode_archive_and_restore()
     test_learning_progress()
 
 
@@ -282,6 +289,202 @@ def test_learning_notes() -> None:
             raise AssertionError("空白笔记内容应被拒绝。")
 
     print("学习笔记 SQLite 读写测试通过。")
+
+
+def test_memory_maintenance_preview() -> None:
+    """验证整理预览只读筛选历史问答、概念和笔记且保留记录 ID。"""
+    old_time = datetime(2026, 9, 1, 0, 0, tzinfo=timezone.utc)
+    cutoff = datetime(2026, 9, 10, 0, 0, tzinfo=timezone.utc)
+    with TemporaryDirectory() as temporary_directory:
+        store = MemoryStore(Path(temporary_directory) / "memory.db")
+        store.initialize()
+        episode_id = store.save_episode(
+            QuestionAnswerEpisode("旧问题", "旧回答", (), old_time)
+        )
+        concept_id = store.save_concept(
+            SemanticConcept("旧概念", "旧总结", "我的理解", old_time)
+        )
+        note_id = store.save_note(LearningNote("旧笔记", None, old_time))
+        store.save_note(LearningNote("截止时刻笔记", None, cutoff))
+        store.save_note(
+            LearningNote("新笔记", None, datetime(2026, 9, 11, tzinfo=timezone.utc))
+        )
+
+        records = store.preview_older_memories(
+            cutoff, ("episode", "concept", "note")
+        )
+        assert [(item.record_type, item.record_id) for item in records] == [
+            ("concept", concept_id),
+            ("episode", episode_id),
+            ("note", note_id),
+        ]
+        assert all(isinstance(item, MemoryMaintenanceRecord) for item in records)
+        assert [item.created_at for item in records] == [old_time] * 3
+        assert store.get_learning_progress().question_count == 1
+        assert store.get_learning_progress().concept_count == 1
+        assert store.get_learning_progress().note_count == 3
+
+        only_notes = store.preview_older_memories(cutoff, ("note",))
+        assert [item.preview for item in only_notes] == ["旧笔记"]
+
+        consolidation_id = store.save_memory_consolidation(
+            "已核对的学习总结。", (episode_id,), old_time
+        )
+        assert store.list_recent_memory_consolidations() == [
+            SavedMemoryConsolidation(
+                consolidation_id,
+                "已核对的学习总结。",
+                (episode_id,),
+                old_time,
+            )
+        ]
+        assert store.list_recent_episodes() == [
+            QuestionAnswerEpisode("旧问题", "旧回答", (), old_time)
+        ]
+
+        for invalid_types in ((), ("unknown",), (["episode"],)):
+            try:
+                store.preview_older_memories(cutoff, invalid_types)  # type: ignore[arg-type]
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("空或无效的记录类型应被拒绝。")
+
+        for invalid_ids in ((), (999,), (episode_id, episode_id)):
+            try:
+                store.save_memory_consolidation(
+                    "无效总结", invalid_ids, old_time  # type: ignore[arg-type]
+                )
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("空、重复或不存在的来源编号应被拒绝。")
+
+    print("记忆整理只读预览测试通过。")
+
+
+def test_episode_archive_migration() -> None:
+    """旧版问答表补归档列时，不移动记录，也可反复初始化。"""
+    with TemporaryDirectory() as temporary_directory:
+        database_path = Path(temporary_directory) / "legacy.db"
+        connection = sqlite3.connect(database_path)
+        try:
+            with connection:
+                connection.execute(
+                    """CREATE TABLE question_answer_episodes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        question TEXT NOT NULL,
+                        answer TEXT NOT NULL,
+                        citations_json TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    )"""
+                )
+                connection.execute(
+                    """INSERT INTO question_answer_episodes
+                    (question, answer, citations_json, created_at)
+                    VALUES (?, ?, ?, ?)""",
+                    ("旧问题", "旧回答", "[]", "2026-09-01T00:00:00+00:00"),
+                )
+        finally:
+            connection.close()
+        store = MemoryStore(database_path)
+        store.initialize()
+        store.initialize()
+        connection = sqlite3.connect(database_path)
+        try:
+            with connection:
+                columns = {
+                    row[1] for row in connection.execute(
+                        "PRAGMA table_info(question_answer_episodes)"
+                    )
+                }
+                row = connection.execute(
+                    "SELECT id, archived_at FROM question_answer_episodes"
+                ).fetchone()
+        finally:
+            connection.close()
+        assert "archived_at" in columns
+        assert row == (1, None)
+        assert store.list_recent_episodes()[0].question == "旧问题"
+
+    print("问答归档字段旧库迁移测试通过。")
+
+
+def test_episode_archive_and_restore() -> None:
+    """仅摘要来源可归档；原文和引用保留，恢复后重新进入活跃视图。"""
+    old_time = datetime(2026, 9, 1, tzinfo=timezone.utc)
+    archive_time = datetime(2026, 9, 20, tzinfo=timezone.utc)
+    cutoff = datetime(2026, 9, 10, tzinfo=timezone.utc)
+    citation = EpisodeCitation("java.md", "索引", 2)
+    first = QuestionAnswerEpisode("问题一", "回答一", (citation,), old_time)
+    second = QuestionAnswerEpisode("问题二", "回答二", (), old_time)
+    unrelated = QuestionAnswerEpisode("未整合问题", "未整合回答", (), old_time)
+    with TemporaryDirectory() as temporary_directory:
+        store = MemoryStore(Path(temporary_directory) / "memory.db")
+        store.initialize()
+        first_id = store.save_episode(first)
+        second_id = store.save_episode(second)
+        unrelated_id = store.save_episode(unrelated)
+        consolidation_id = store.save_memory_consolidation(
+            "经确认的摘要", (second_id, first_id), cutoff
+        )
+        sources = store.list_consolidation_source_episodes(consolidation_id)
+        assert [record.episode_id for record in sources] == [second_id, first_id]
+        assert all(isinstance(record, EpisodeArchiveRecord) for record in sources)
+        assert all(record.archived_at is None for record in sources)
+
+        for ids in ((first_id, unrelated_id), (first_id, first_id), (), (999,)):
+            try:
+                store.archive_episodes(consolidation_id, ids, archive_time)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("未覆盖、重复、空或不存在的问答不能归档。")
+        assert store.list_archived_episodes() == []
+
+        store.archive_episodes(consolidation_id, (first_id,), archive_time)
+        assert store.list_recent_episodes() == [unrelated, second]
+        assert [record.record_id for record in store.preview_older_memories(
+            cutoff, ("episode",)
+        )] == [second_id, unrelated_id]
+        archived = store.list_archived_episodes()
+        assert len(archived) == 1
+        assert archived[0].episode_id == first_id
+        assert archived[0].episode == first
+        assert archived[0].archived_at == archive_time
+        assert store.get_learning_progress().question_count == 3
+        assert store.list_recent_memory_consolidations()[0].source_episode_ids == (
+            second_id, first_id
+        )
+        try:
+            store.save_memory_consolidation("过期草稿", (first_id,), archive_time)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("已归档问答不能成为新整合记忆的来源。")
+
+        try:
+            store.archive_episodes(consolidation_id, (first_id, second_id), archive_time)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("含已归档问答的整批请求必须失败。")
+        assert store.list_archived_episodes() == archived
+        assert store.list_recent_episodes() == [unrelated, second]
+
+        store.restore_episode(first_id)
+        assert store.list_archived_episodes() == []
+        assert store.list_recent_episodes() == [unrelated, second, first]
+        assert store.list_consolidation_source_episodes(consolidation_id)[1].episode == first
+        for invalid_id in (first_id, 999):
+            try:
+                store.restore_episode(invalid_id)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("未归档或不存在的问答不能恢复。")
+
+    print("问答选择性归档与恢复测试通过。")
 
 
 def test_learning_progress() -> None:

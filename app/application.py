@@ -38,6 +38,9 @@ class QuestionAnswerAppConfig:
         use_semantic_memory: 是否读取用户保存的概念辅助理解问题。
         semantic_memory_max_concepts: 单次生成最多读取的最近概念数量。
         semantic_memory_max_characters: 概念辅助上下文的字符上限。
+        use_consolidated_memory: 是否读取用户确认保存的整合摘要辅助理解问题。
+        consolidated_memory_max_records: 单次生成最多读取的整合摘要数量。
+        consolidated_memory_max_characters: 整合摘要辅助上下文的字符上限。
     """
 
     persist_directory: str = "data/chroma"
@@ -52,6 +55,9 @@ class QuestionAnswerAppConfig:
     use_semantic_memory: bool = False
     semantic_memory_max_concepts: int = 3
     semantic_memory_max_characters: int = 1500
+    use_consolidated_memory: bool = False
+    consolidated_memory_max_records: int = 3
+    consolidated_memory_max_characters: int = 1500
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +91,22 @@ def create_learning_service(
     if not isinstance(config, LearningAppConfig):
         raise TypeError("config 必须是 LearningAppConfig 或 None。")
     service = LearningService(MemoryStore(config.memory_database_path))
+    service.initialize()
+    return service
+
+
+def create_learning_consolidation_service(
+    config: LearningAppConfig | None = None,
+) -> LearningService:
+    """仅在用户请求整合草稿时创建聊天模型，普通学习中心读取不依赖模型。"""
+    if config is None:
+        config = LearningAppConfig()
+    if not isinstance(config, LearningAppConfig):
+        raise TypeError("config 必须是 LearningAppConfig 或 None。")
+    service = LearningService(
+        MemoryStore(config.memory_database_path),
+        consolidation_model=get_chat_model(),
+    )
     service.initialize()
     return service
 
@@ -174,6 +196,15 @@ def create_question_answer_service(
         raise ValueError("retriever_mode 必须是 vector、bm25 或 hybrid。")
     if type(config.use_semantic_memory) is not bool:
         raise TypeError("use_semantic_memory 必须是布尔值。")
+    if type(config.use_consolidated_memory) is not bool:
+        raise TypeError("use_consolidated_memory 必须是布尔值。")
+    for field_name in (
+        "consolidated_memory_max_records",
+        "consolidated_memory_max_characters",
+    ):
+        value = getattr(config, field_name)
+        if type(value) is not int or value < 1:
+            raise ValueError(f"{field_name} 必须是正整数。")
     if (
         type(config.semantic_memory_max_concepts) is not int
         or config.semantic_memory_max_concepts < 1
@@ -204,4 +235,9 @@ def create_question_answer_service(
         semantic_memory_store=memory_store if config.use_semantic_memory else None,
         semantic_memory_max_concepts=config.semantic_memory_max_concepts,
         semantic_memory_max_characters=config.semantic_memory_max_characters,
+        consolidated_memory_store=(
+            memory_store if config.use_consolidated_memory else None
+        ),
+        consolidated_memory_max_records=config.consolidated_memory_max_records,
+        consolidated_memory_max_characters=config.consolidated_memory_max_characters,
     )

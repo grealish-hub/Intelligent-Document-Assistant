@@ -9,10 +9,13 @@ from pathlib import Path
 
 from app.memory.models import (
     DocumentPerception,
+    EpisodeArchiveRecord,
     EpisodeCitation,
     LearningNote,
     LearningProgress,
+    MemoryMaintenanceRecord,
     QuestionAnswerEpisode,
+    SavedMemoryConsolidation,
     SemanticConcept,
 )
 
@@ -54,6 +57,8 @@ class MemoryStore:
         connection = self._connect()
         try:
             with connection:
+                # 迁移与建表使用同一写事务，避免并发初始化重复补列。
+                connection.execute("BEGIN IMMEDIATE") # SQLite 的手动事务控制语句，用于在并发场景下避免竞态条件
 
                 # 问答情景记忆
                 connection.execute("""
@@ -62,9 +67,22 @@ class MemoryStore:
                         question TEXT NOT NULL,
                         answer TEXT NOT NULL,
                         citations_json TEXT NOT NULL,
-                        created_at TEXT NOT NULL
+                        created_at TEXT NOT NULL,
+                        archived_at TEXT
                     )
                     """)
+                # 向后兼容旧数据库的在线迁移,旧数据库创建时没有 archived_at；只补列，不重建表或搬动原始问答。
+                # 读取表的当前列信息
+                episode_columns = {
+                    row["name"]
+                    for row in connection.execute(
+                        "PRAGMA table_info(question_answer_episodes)" #  SQLite 的内省命令，返回一个表的元信息，每行包含：cid, name, type, notnull, dflt_value, pk
+                    ).fetchall()
+                }
+                if "archived_at" not in episode_columns:
+                    connection.execute(
+                        "ALTER TABLE question_answer_episodes ADD COLUMN archived_at TEXT"
+                    )
 
                 # 语义记忆
                 connection.execute("""
@@ -97,6 +115,16 @@ class MemoryStore:
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         content TEXT NOT NULL,
                         document_id TEXT,
+                        created_at TEXT NOT NULL
+                    )
+                    """)
+
+                # 用户确认保存的问答整合记忆；来源问答仍保留在原表中。
+                connection.execute("""
+                    CREATE TABLE IF NOT EXISTS memory_consolidations (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        summary TEXT NOT NULL,
+                        source_episode_ids_json TEXT NOT NULL,
                         created_at TEXT NOT NULL
                     )
                     """)
@@ -179,7 +207,7 @@ class MemoryStore:
         return episode_id
 
     def list_recent_episodes(self, limit: int = 20) -> list[QuestionAnswerEpisode]:
-        """按发生时间从新到旧读取问答情景记忆。
+        """按发生时间从新到旧读取未归档的问答情景记忆。
 
         Args:
             limit: 最多返回的情景记忆数量。
@@ -200,6 +228,7 @@ class MemoryStore:
                 """
                 SELECT question, answer, citations_json, created_at
                 FROM question_answer_episodes
+                WHERE archived_at IS NULL
                 ORDER BY created_at DESC, id DESC
                 LIMIT ?
                 """,
@@ -208,34 +237,28 @@ class MemoryStore:
         finally:
             connection.close()
 
-        episodes: list[QuestionAnswerEpisode] = []
+        return [self._episode_from_row(row) for row in rows]
 
-        # 从数据库中读取的 JSON 字符串需要反序列化为 Python 字典列表
-        for row in rows:
-            citation_values = json.loads(row["citations_json"])
-            if not isinstance(citation_values, list):
-                raise ValueError("数据库中的 citations_json 必须是 JSON 数组。")
-
-            citations = tuple(
-                EpisodeCitation(
-                    source_file=citation["source_file"],
-                    section_path=citation["section_path"],
-                    chunk_index=citation["chunk_index"],
-                )
-                for citation in citation_values
+    @staticmethod
+    def _episode_from_row(row: sqlite3.Row) -> QuestionAnswerEpisode:
+        """把 SQLite 中的引用 JSON 和 UTC 时间还原为问答对象。"""
+        citation_values = json.loads(row["citations_json"])
+        if not isinstance(citation_values, list):
+            raise ValueError("数据库中的 citations_json 必须是 JSON 数组。")
+        citations = tuple(
+            EpisodeCitation(
+                source_file=citation["source_file"],
+                section_path=citation["section_path"],
+                chunk_index=citation["chunk_index"],
             )
-            episodes.append(
-                QuestionAnswerEpisode(
-                    question=row["question"],
-                    answer=row["answer"],
-                    citations=citations,
-                    created_at=datetime.fromisoformat(
-                        row["created_at"]
-                    ),  # 恢复为带时区的 datetime
-                )
-            )
-
-        return episodes
+            for citation in citation_values
+        )
+        return QuestionAnswerEpisode(
+            question=row["question"],
+            answer=row["answer"],
+            citations=citations,
+            created_at=datetime.fromisoformat(row["created_at"]),
+        )
 
     def save_concept(self, concept: SemanticConcept) -> int:
         """保存一条语义记忆并返回数据库编号。
@@ -603,3 +626,302 @@ class MemoryStore:
             note_count=note_count,
             concept_count=concept_count,
         )
+
+    def preview_older_memories(
+        self,
+        before: datetime, # 查询时间截止点,必须包含时区信息
+        record_types: tuple[str, ...] | list[str], # 要查询的记录类型
+        limit: int = 100,
+    ) -> list[MemoryMaintenanceRecord]:
+        """只读列出早于指定时间的问答、概念和笔记候选记录。"""
+        if not isinstance(before, datetime):
+            raise TypeError("before 必须是 datetime。")
+        if before.tzinfo is None or before.utcoffset() is None:
+            raise ValueError("before 必须包含时区。")
+        if not isinstance(record_types, (tuple, list)) or not record_types:
+            raise ValueError("record_types 必须是非空的记录类型列表。")
+        allowed_types = {"episode", "concept", "note"}
+        if any(
+            not isinstance(record_type, str) or record_type not in allowed_types
+            for record_type in record_types
+        ):
+            raise ValueError("record_types 只能包含 episode、concept、note。")
+        if type(limit) is not int or limit < 1:
+            raise ValueError("limit 必须是正整数。")
+
+        cutoff = before.astimezone(timezone.utc).isoformat() #转换为UTC时间
+        query_parts: list[str] = []
+        parameters: list[str] = []
+        if "episode" in record_types:
+            query_parts.append(
+                """SELECT 'episode' AS record_type, id AS record_id,
+                          question AS title, answer AS preview, created_at
+                   FROM question_answer_episodes
+                   WHERE created_at < ? AND archived_at IS NULL"""
+            )
+            parameters.append(cutoff)
+        if "concept" in record_types:
+            query_parts.append(
+                """SELECT 'concept' AS record_type, id AS record_id,
+                          name AS title, summary AS preview, created_at
+                   FROM semantic_concepts WHERE created_at < ?"""
+            )
+            parameters.append(cutoff)
+        if "note" in record_types:
+            query_parts.append(
+                """SELECT 'note' AS record_type, id AS record_id,
+                          '学习笔记' AS title, content AS preview, created_at
+                   FROM learning_notes WHERE created_at < ?"""
+            )
+            parameters.append(cutoff)
+
+        connection = self._connect()
+        try:
+            rows = connection.execute(
+                " UNION ALL ".join(query_parts) # 纵向合并
+                + " ORDER BY created_at ASC, record_type ASC, record_id ASC LIMIT ?",
+                (*parameters, limit),
+            ).fetchall()
+        finally:
+            connection.close()
+
+        return [
+            MemoryMaintenanceRecord(
+                record_type=row["record_type"],
+                record_id=row["record_id"],
+                title=row["title"],
+                preview=row["preview"],
+                created_at=datetime.fromisoformat(row["created_at"]),
+            )
+            for row in rows
+        ]
+
+    def save_memory_consolidation(
+        self,
+        summary: str,
+        source_episode_ids: tuple[int, ...] | list[int],
+        created_at: datetime,
+    ) -> int:
+        """保存经用户确认的整合记忆，并返回其数据库编号。"""
+        if not isinstance(summary, str) or not summary.strip():
+            raise ValueError("整合记忆中的 summary 不能为空。")
+        if not isinstance(source_episode_ids, (tuple, list)) or not source_episode_ids:
+            raise ValueError("source_episode_ids 必须是非空的问答编号列表。")
+        if len(source_episode_ids) > 20:
+            raise ValueError("一条整合记忆最多关联 20 条问答。")
+        if any(type(episode_id) is not int or episode_id < 1 for episode_id in source_episode_ids):
+            raise ValueError("问答来源编号必须是正整数。")
+        if len(set(source_episode_ids)) != len(source_episode_ids):
+            raise ValueError("问答来源编号不能重复。")
+        if not isinstance(created_at, datetime):
+            raise TypeError("created_at 必须是 datetime。")
+        if created_at.tzinfo is None or created_at.utcoffset() is None:
+            raise ValueError("created_at 必须包含时区。")
+
+        ids_json = json.dumps(list(source_episode_ids), ensure_ascii=False)
+        created_at_text = created_at.astimezone(timezone.utc).isoformat()
+        consolidation_id: int | None = None
+        connection = self._connect()
+        try:
+            with connection:
+                # 验证 ID 是否在数据库里真实存在
+                placeholders = ", ".join("?" for _ in source_episode_ids) # 根据id数量生成占位符?用于参数化查询
+                found_ids = {
+                    row["id"]
+                    for row in connection.execute(
+                        f"""SELECT id FROM question_answer_episodes
+                            WHERE id IN ({placeholders}) AND archived_at IS NULL""",
+                        tuple(source_episode_ids),
+                    ).fetchall()
+                }
+                # 对比：用户传的 ID 集合 == 数据库里真实存在的 ID 集合？
+                if found_ids != set(source_episode_ids):
+                    raise ValueError("部分问答来源记录不存在，无法保存整合记忆。")
+                cursor = connection.execute(
+                    """INSERT INTO memory_consolidations (
+                           summary, source_episode_ids_json, created_at
+                       ) VALUES (?, ?, ?)""",
+                    (summary.strip(), ids_json, created_at_text),
+                )
+                consolidation_id = cursor.lastrowid
+        finally:
+            connection.close()
+
+        if consolidation_id is None:
+            raise sqlite3.DatabaseError("SQLite 没有返回整合记忆的主键。")
+        return consolidation_id
+
+    def list_recent_memory_consolidations(
+        self,
+        limit: int = 10,
+    ) -> list[SavedMemoryConsolidation]:
+        """按保存时间从新到旧读取已确认的整合记忆。"""
+        if type(limit) is not int or limit < 1:
+            raise ValueError("limit 必须是正整数。")
+        connection = self._connect()
+        try:
+            rows = connection.execute(
+                """SELECT id, summary, source_episode_ids_json, created_at
+                   FROM memory_consolidations
+                   ORDER BY created_at DESC, id DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        finally:
+            connection.close()
+
+        records: list[SavedMemoryConsolidation] = []
+        for row in rows:
+            source_ids = json.loads(row["source_episode_ids_json"])
+            if not isinstance(source_ids, list) or not all(
+                type(episode_id) is int and episode_id > 0
+                for episode_id in source_ids
+            ):
+                raise ValueError("数据库中的问答来源编号格式无效。")
+            records.append(
+                SavedMemoryConsolidation(
+                    consolidation_id=row["id"],
+                    summary=row["summary"],
+                    source_episode_ids=tuple(source_ids),
+                    created_at=datetime.fromisoformat(row["created_at"]),
+                )
+            )
+        return records
+
+    @staticmethod
+    def _consolidation_source_ids(
+        connection: sqlite3.Connection, consolidation_id: int
+    ) -> tuple[int, ...]:
+        """在当前连接中读取已保存摘要的来源编号。"""
+        row = connection.execute(
+            "SELECT source_episode_ids_json FROM memory_consolidations WHERE id = ?",
+            (consolidation_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError("整合记忆不存在。")
+        source_ids = json.loads(row["source_episode_ids_json"])
+        if (
+            not isinstance(source_ids, list)
+            or not source_ids
+            or any(type(episode_id) is not int or episode_id < 1 for episode_id in source_ids)
+            or len(set(source_ids)) != len(source_ids)
+        ):
+            raise ValueError("整合记忆的问答来源编号格式无效。")
+        return tuple(source_ids)
+
+    @classmethod
+    def _archive_record_from_row(cls, row: sqlite3.Row) -> EpisodeArchiveRecord:
+        """读取定位信息，同时复用问答正文及引用的反序列化规则。"""
+        return EpisodeArchiveRecord(
+            episode_id=row["id"],
+            episode=cls._episode_from_row(row),
+            archived_at=(
+                datetime.fromisoformat(row["archived_at"])
+                if row["archived_at"] is not None
+                else None
+            ),
+        )
+
+    def list_consolidation_source_episodes(
+        self, consolidation_id: int
+    ) -> list[EpisodeArchiveRecord]:
+        """按摘要保存时的顺序列出来源问答，包含其当前归档状态。"""
+        if type(consolidation_id) is not int or consolidation_id < 1:
+            raise ValueError("consolidation_id 必须是正整数。")
+        connection = self._connect()
+        try:
+            source_ids = self._consolidation_source_ids(connection, consolidation_id)
+            placeholders = ", ".join("?" for _ in source_ids)
+            rows = connection.execute(
+                f"""SELECT id, question, answer, citations_json, created_at, archived_at
+                    FROM question_answer_episodes WHERE id IN ({placeholders})""",
+                source_ids,
+            ).fetchall()
+        finally:
+            connection.close()
+        by_id = {row["id"]: self._archive_record_from_row(row) for row in rows}
+        if len(by_id) != len(source_ids):
+            raise ValueError("整合记忆的部分来源问答已不存在。")
+        return [by_id[episode_id] for episode_id in source_ids]
+
+    def list_archived_episodes(self, limit: int = 100) -> list[EpisodeArchiveRecord]:
+        """按归档时间倒序读取可恢复的问答。"""
+        if type(limit) is not int or limit < 1:
+            raise ValueError("limit 必须是正整数。")
+        connection = self._connect()
+        try:
+            rows = connection.execute(
+                """SELECT id, question, answer, citations_json, created_at, archived_at
+                   FROM question_answer_episodes
+                   WHERE archived_at IS NOT NULL
+                   ORDER BY archived_at DESC, id DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        finally:
+            connection.close()
+        return [self._archive_record_from_row(row) for row in rows]
+
+    # 归档
+    def archive_episodes(
+        self,
+        consolidation_id: int,
+        episode_ids: tuple[int, ...] | list[int],
+        archived_at: datetime,
+    ) -> None:
+        """只归档指定摘要覆盖的活跃问答；任一编号无效则整批回滚。"""
+        if type(consolidation_id) is not int or consolidation_id < 1:
+            raise ValueError("consolidation_id 必须是正整数。")
+        if not isinstance(episode_ids, (tuple, list)) or not episode_ids:
+            raise ValueError("episode_ids 必须是非空的问答编号列表。")
+        if any(type(episode_id) is not int or episode_id < 1 for episode_id in episode_ids):
+            raise ValueError("问答编号必须是正整数。")
+        if len(set(episode_ids)) != len(episode_ids):
+            raise ValueError("问答编号不能重复。")
+        if not isinstance(archived_at, datetime):
+            raise TypeError("archived_at 必须是 datetime。")
+        if archived_at.tzinfo is None or archived_at.utcoffset() is None:
+            raise ValueError("archived_at 必须包含时区。")
+
+        connection = self._connect()
+        try:
+            with connection:
+                # 先锁定写事务，再检查摘要与每条问答，避免检查后状态发生变化。
+                connection.execute("BEGIN IMMEDIATE")
+                source_ids = self._consolidation_source_ids(connection, consolidation_id)
+                if not set(episode_ids).issubset(source_ids):
+                    raise ValueError("只能归档所选整合记忆覆盖的问答。")
+                placeholders = ", ".join("?" for _ in episode_ids)
+                active_ids = {
+                    row["id"]
+                    for row in connection.execute(
+                        f"""SELECT id FROM question_answer_episodes
+                            WHERE id IN ({placeholders}) AND archived_at IS NULL""",
+                        tuple(episode_ids),
+                    ).fetchall()
+                }
+                if active_ids != set(episode_ids):
+                    raise ValueError("部分问答不存在或已经归档，请刷新后重试。")
+                connection.execute(
+                    f"""UPDATE question_answer_episodes SET archived_at = ?
+                        WHERE id IN ({placeholders}) AND archived_at IS NULL""",
+                    (archived_at.astimezone(timezone.utc).isoformat(), *episode_ids),
+                )
+        finally:
+            connection.close()
+
+    # 恢复归档
+    def restore_episode(self, episode_id: int) -> None:
+        """按原编号恢复一条已归档问答，不重建或覆盖其内容。"""
+        if type(episode_id) is not int or episode_id < 1:
+            raise ValueError("episode_id 必须是正整数。")
+        connection = self._connect()
+        try:
+            with connection:
+                cursor = connection.execute(
+                    """UPDATE question_answer_episodes SET archived_at = NULL
+                       WHERE id = ? AND archived_at IS NOT NULL""",
+                    (episode_id,),
+                )
+                if cursor.rowcount != 1:
+                    raise ValueError("问答不存在或未归档，无法恢复。")
+        finally:
+            connection.close()

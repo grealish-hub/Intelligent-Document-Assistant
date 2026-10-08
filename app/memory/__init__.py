@@ -2,9 +2,12 @@
 
 from app.memory.models import (
     DocumentPerception,
+    EpisodeArchiveRecord,
     EpisodeCitation,
     LearningNote,
     LearningProgress,
+    MemoryMaintenanceRecord,
+    SavedMemoryConsolidation,
     QuestionAnswerEpisode,
     SemanticConcept,
     WorkingMemoryTurn,
@@ -14,9 +17,12 @@ from app.memory.working import WorkingMemory
 
 __all__ = [
     "DocumentPerception",
+    "EpisodeArchiveRecord",
     "EpisodeCitation",
     "LearningNote",
     "LearningProgress",
+    "MemoryMaintenanceRecord",
+    "SavedMemoryConsolidation",
     "MemoryStore",
     "QuestionAnswerEpisode",
     "SemanticConcept",

@@ -26,6 +26,15 @@ class QuestionAnswerEpisode:
 
 
 @dataclass(frozen=True, slots=True)
+class EpisodeArchiveRecord:
+    """带数据库编号与归档状态的问答记录，供整理和恢复时定位。"""
+
+    episode_id: int
+    episode: QuestionAnswerEpisode
+    archived_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
 class WorkingMemoryTurn:
     """当前会话中一轮不会持久化的轻量问答记忆。"""
 
@@ -75,3 +84,24 @@ class LearningProgress:
     question_count: int
     note_count: int
     concept_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryMaintenanceRecord:
+    """供记忆整理预览使用的只读候选记录。"""
+
+    record_type: str
+    record_id: int
+    title: str
+    preview: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class SavedMemoryConsolidation:
+    """用户确认保存的一条整合记忆及其问答来源编号。"""
+
+    consolidation_id: int
+    summary: str
+    source_episode_ids: tuple[int, ...]
+    created_at: datetime
