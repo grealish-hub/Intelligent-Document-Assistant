@@ -11,12 +11,16 @@ from app.documents.processor import (
     MarkdownSplitMode,
     MarkdownStructureAnalysis,
 )
+from app.documents.markdown_processor import MarkdownProcessor
+from app.documents.converters import MarkItDownConverter
 
 __all__ = [
     "DocumentDeletionResult",
     "DocumentIndexingResult",
     "DocumentIndexingService",
     "DocumentProcessor",
+    "MarkdownProcessor",
+    "MarkItDownConverter",
     "MarkdownChunkConfig",
     "MarkdownSplitMode",
     "MarkdownStructureAnalysis",

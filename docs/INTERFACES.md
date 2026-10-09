@@ -1,6 +1,6 @@
 # 智能文档问答助手｜当前版本接口文档
 
-版本：1.0（依据 2026-09-29 源码）  
+版本：1.1（依据 2026-10-09 文档处理模块拆分）
 范围：项目内部 Python 接口、Gradio/CLI 入口、Chroma/SQLite/JSON 数据契约。  
 需求编号见 [需求文档](REQUIREMENTS.md)；项目决策见 [交接文档](../PROJECT_HANDOFF.md)。
 
@@ -27,6 +27,8 @@ Gradio 回调 / scripts.*
 `QuestionAnswerAppConfig` 另有默认值：`working_memory_max_turns=5`、`memory_max_turns=3`、`memory_max_characters=1500`、`semantic_memory_max_concepts=3`、`semantic_memory_max_characters=1500`、`consolidated_memory_max_records=3`、`consolidated_memory_max_characters=1500`。页面初始集合名是 `ali_interview_markdown`，与应用/CLI 默认的 `learning_documents` 不同，调用方应显式核对。
 
 ## 2. 文档处理与索引接口（FR-01～FR-03）
+
+`DocumentProcessor` 保留现有调用入口，内部组合 `MarkdownProcessor` 与 `MarkItDownConverter`。前者负责 Markdown 结构分析、切分和块 metadata；后者负责本地 PDF 的校验、MarkItDown 转换、空结果检查和 NFKC 归一化。`process_pdf()` 仍保存转换后的 Markdown，并固定用 `plain_text` 切分；页面仍仅支持原生 `.md` 上传。本次为内部职责拆分，已有方法签名与索引数据契约未变。相关离线测试已通过；真实 PDF 转换与 Gradio 页面交互仍待验收。
 
 | 接口 | 输入 → 输出 | 主要约束与副作用 |
 | --- | --- | --- |
