@@ -1,15 +1,15 @@
 # 智能文档问答助手｜当前版本接口文档
 
 版本：1.1（依据 2026-10-09 文档处理模块拆分）
-范围：项目内部 Python 接口、Gradio/CLI 入口、Chroma/SQLite/JSON 数据契约。  
+范围：项目内部 Python 接口、Vue/FastAPI/CLI 入口、Chroma/SQLite/JSON 数据契约。  
 需求编号见 [需求文档](REQUIREMENTS.md)；项目决策见 [交接文档](../PROJECT_HANDOFF.md)。
 
-> 当前**没有对外 HTTP/REST API**。Gradio 事件调用 Python 适配函数；本文不是 OpenAPI 规范，也不承诺内部函数的跨版本兼容。示例类型省略具体对象创建细节，以实际源码为准。
+> Vue 通过本机 FastAPI 调用 Python 服务。启动后访问 /docs 查看 OpenAPI；本文记录内部契约。
 
 ## 1. 分层调用与默认配置
 
 ```text
-Gradio 回调 / scripts.*
+Vue → FastAPI / scripts.*
   → app/application.py 工厂
   → DocumentIndexingService / QuestionAnswerService / LearningService
   → DocumentProcessor / DocumentRetriever / LangGraph / MemoryStore
@@ -28,7 +28,7 @@ Gradio 回调 / scripts.*
 
 ## 2. 文档处理与索引接口（FR-01～FR-03）
 
-`DocumentProcessor` 保留现有调用入口，内部组合 `MarkdownProcessor` 与 `MarkItDownConverter`。前者负责 Markdown 结构分析、切分和块 metadata；后者负责本地 PDF 的校验、MarkItDown 转换、空结果检查和 NFKC 归一化。`process_pdf()` 仍保存转换后的 Markdown，并固定用 `plain_text` 切分；页面仍仅支持原生 `.md` 上传。本次为内部职责拆分，已有方法签名与索引数据契约未变。相关离线测试已通过；真实 PDF 转换与 Gradio 页面交互仍待验收。
+`DocumentProcessor` 保留现有调用入口，内部组合 `MarkdownProcessor` 与 `MarkItDownConverter`。前者负责 Markdown 结构分析、切分和块 metadata；后者负责本地 PDF 的校验、MarkItDown 转换、空结果检查和 NFKC 归一化。`process_pdf()` 仍保存转换后的 Markdown，并固定用 `plain_text` 切分；页面仍仅支持原生 `.md` 上传。本次为内部职责拆分，已有方法签名与索引数据契约未变。相关离线测试已通过；PDF 转换能力的页面流程尚未开放。
 
 | 接口 | 输入 → 输出 | 主要约束与副作用 |
 | --- | --- | --- |
@@ -36,7 +36,7 @@ Gradio 回调 / scripts.*
 | `DocumentProcessor.process_markdown_file(path, split_mode="markdown_headings") -> list[Document]` | `.md` 路径和 `markdown_headings` / `plain_text` → LangChain 文本块 | 校验后按指定模式切分；不向量化。空文件、错误扩展名、不存在或 UTF-8 解码失败会报错。 |
 | `DocumentProcessor.process_pdf(path) -> tuple[Path, list[Document]]` | 本地 `.pdf` → 保存的 Markdown 路径及块 | 使用 MarkItDown；目前固定以 `plain_text` 切分，**未接入页面上传流程**。 |
 | `DocumentIndexingService.index_markdown(path, *, split_mode="markdown_headings") -> DocumentIndexingResult` | 原生 Markdown 路径与最终选择模式 → 索引结果 | 写 Chroma，并尽力写 SQLite 感知。返回的 `memory_warning` 非空表示索引成功但附加感知失败。 |
-| `DocumentIndexingService.index_uploaded_markdown(uploaded_path, *, split_mode, upload_directory="data/uploaded_markdown") -> DocumentIndexingResult` | Gradio 临时上传路径 → 稳定暂存路径上的索引结果 | 先保存内容哈希隔离的上传副本，后调用 `index_markdown()`；非法模式在暂存前拒绝。 |
+| `DocumentIndexingService.index_uploaded_markdown(uploaded_path, *, split_mode, upload_directory="data/uploaded_markdown") -> DocumentIndexingResult` | 受控上传暂存路径 → 稳定暂存路径上的索引结果 | 先保存内容哈希隔离的上传副本，后调用 `index_markdown()`；非法模式在暂存前拒绝。 |
 | `DocumentIndexingService.list_indexed_documents() -> list[IndexedDocument]` | 当前集合 → `document_id`、`source_file`、`chunk_count` | 只读目录。 |
 | `DocumentIndexingService.delete_document(document_id) -> DocumentDeletionResult` | 精确 ID → 删除块数、已清理上传路径、可选清理警告 | 删除 Chroma 块；仅在上传目录边界内清理副本，不删普通本地源文件。SQLite 历史记录不随之删除。 |
 
@@ -104,27 +104,9 @@ Gradio 回调 / scripts.*
 
 ## 5. 页面与命令行入口
 
-Gradio 由根目录 `web.py` 启动，页面在 `app/ui/web.py:create_demo()` 构建。页面回调返回供组件显示的文本/选项，并不是 JSON HTTP 响应。
+Vue 通过本机 FastAPI 调用 `app/api/` 中的路由，路由复用 `app/application.py` 工厂。启动方式和接口路径见 [前端说明](../frontend/README.md)。
 
-旧记忆页面的日期输入接受 `YYYY-MM-DD`（按 UTC 零点解释）或带时区的 ISO 日期时间；不接受无时区的日期时间。归档控件展示最近最多 100 条已保存摘要和 100 条已归档问答，切换摘要或更改勾选后会撤销旧确认。
-
-| 页面操作 | 适配函数 → 应用接口 | 展示或状态 |
-| --- | --- | --- |
-| 上传/分析/索引 | `analyze_uploaded_markdown()` → `DocumentProcessor.analyze_markdown_file()`；`index_uploaded_markdown()` → `DocumentIndexingService.index_uploaded_markdown()` | 结构建议、手动选择、索引结果/警告。 |
-| 目录/感知/删除 | `get_collection_catalog()`、`get_document_perception_display()`、`delete_indexed_document()` | 集合目录、文档感知、删除块数及副本清理警告。 |
-| 问答/新对话 | `ask_in_session()` → `QuestionAnswerService.ask()`；`SessionQuestionAnswerServices.clear()` | 答案、文档引用、情景 ID；只清当前会话工作记忆。 |
-| 学习/整合 | `get_learning_center()`、`draft_episode_consolidation_preview()`、`save_learning_consolidation()` | 最近记录、可编辑草稿、确认保存的摘要。 |
-| 归档/恢复 | `archive_learning_episodes()`、`handle_archive_selected_episodes()`、`handle_restore_archived_episode()` | 选择摘要及其来源 ID、显式确认、更新归档区和近期历史；成功归档清当前会话展示/工作记忆。 |
-
-命令行从项目根目录用 `python -m scripts.<入口>` 调用；常用参数：
-
-| 入口 | 必填与常用可选参数 | 效果 |
-| --- | --- | --- |
-| `scripts.index_markdown` | `<markdown_path>`；`--collection-name`、`--plain-text`、`--chunk-size`、`--chunk-overlap`、`--query`（可重复）、`--k`、`--memory-db` | 建立原生 Markdown 索引、记录感知并可选展示检索。默认 `1000/150`、集合 `learning_documents`。 |
-| `scripts.ask` | `<question>`；`--collection-name`、`--retriever-mode vector|bm25|hybrid`、`--k`、`--max-context-characters`、`--memory-db` | 基于已有集合真实问答，显示回答、引用和可选情景 ID。 |
-| `scripts.learning` | `add-note`、`add-concept`、`progress`、`report` 子命令；可选 `--memory-db` | 管理 SQLite 学习记录与 JSON 报告。 |
-| `scripts.evaluate_*` | 各自的题集、集合、Top-K 等参数 | 评测入口，与产品问答操作分离；详情查对应脚本的参数解析。 |
-
+页面会话由服务端单进程管理，每个页面实例独立创建会话。清空和归档仅清除当前会话的工作记忆，SQLite 历史保留。日期接受 UTC 日期或带时区的 ISO 日期时间。上传使用受控标识，索引成功后的感知失败通过警告返回。
 ## 6. 持久化契约与错误语义
 
 `MemoryStore.initialize()` 创建表并对旧库的问答表幂等补 `archived_at`。SQLite 时间字段使用带时区的 UTC ISO 8601 文本；引用和摘要来源编号保存为 JSON 字符串。当前表：
@@ -138,3 +120,4 @@ Gradio 由根目录 `web.py` 启动，页面在 `app/ui/web.py:create_demo()` �
 | `memory_consolidations` | `id`；`summary`、`source_episode_ids_json`、`created_at` | 保存用户确认的摘要及来源 ID。来源列表是 JSON 而非数据库外键；保存和归档由仓库方法显式校验。 |
 
 错误边界：路径、扩展名、空文本、非法模式/数量/ID/时区主要抛 `FileNotFoundError`、`ValueError`、`TypeError` 或 `UnicodeDecodeError`；底层 Chroma、SQLite、模型或文件系统错误按原异常传播到应用/页面边界，由页面显示失败状态。两个例外必须明确区分：索引成功后感知记忆失败返回 `memory_warning`；文档块删除成功后上传副本清理失败返回 `cleanup_warning`。归档前的页面确认不替代仓库事务校验，也不能将部分完成误报为整批成功。
+

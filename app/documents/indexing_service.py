@@ -179,12 +179,15 @@ class DocumentIndexingService:
         warnings: list[str] = []
         for source_path in deleted.source_paths:
             try:
+                check_references = getattr(self._vector_retriever, 'source_referenced_elsewhere', None)
+                if check_references is not None and check_references(source_path):
+                    continue
                 removed = self._delete_uploaded_source(
                     source_path,
                     document_id=deleted.document_id,
                     upload_directory=upload_directory,
                 )
-            except OSError as error:
+            except Exception as error:
                 warnings.append(f"{source_path.name} 清理失败：{error}")
             else:
                 if removed:

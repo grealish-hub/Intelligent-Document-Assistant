@@ -21,6 +21,10 @@ from app.retrieval.retrievers import (
 QuestionRetrieverMode = Literal["vector", "bm25", "hybrid"]
 
 
+class EmptyDocumentCollectionError(ValueError):
+    """所选集合没有可供问答的文本块。"""
+
+
 @dataclass(frozen=True, slots=True)
 class QuestionAnswerAppConfig:
     """创建一个真实问答服务所需的运行配置。
@@ -164,7 +168,10 @@ def create_question_answer_retriever(
     if config.retriever_mode == "vector":
         return vector_retriever
 
-    bm25_retriever = ChineseBM25Retriever(vector_retriever.load_indexed_chunks())
+    chunks = vector_retriever.load_indexed_chunks()
+    if not chunks:
+        raise EmptyDocumentCollectionError("所选集合没有文档，请先在文档库完成索引。")
+    bm25_retriever = ChineseBM25Retriever(chunks)
     if config.retriever_mode == "bm25":
         return bm25_retriever
 

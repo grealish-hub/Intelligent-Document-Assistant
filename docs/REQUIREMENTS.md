@@ -62,15 +62,17 @@
 - PDF/Word 等文件的页面上传、转换质量评估、OCR、转换后与现有 Markdown 流程的完整闭环。
 - MQE、HyDE、reranker 接入产品问答；MQE 目前仅有原型与评测能力。检索模式或全局分块默认值也不会仅凭单份文档的实验自动改变。
 - 物理删除历史问答、自动按模型评分遗忘、概念/笔记归档、跨会话远程清空工作记忆。
-- 账户认证、多用户数据权限、公开 HTTP/REST 接口、云部署与生产 SLA。
+- 账户认证、多用户数据权限、公开 HTTP/REST 服务、云部署与生产 SLA。
 
 ## 7. 验收追踪
 
 | 需求 | 主要实现 | 离线验收位置 |
 | --- | --- | --- |
-| FR-01～FR-03 | `app/documents/`、`app/ui/web.py` | `tests/test_document_processor.py`、`test_indexing_service.py`、`test_web.py` |
+| FR-01～FR-03 | `app/documents/`、`frontend/src/和 app/api/` | `tests/test_document_processor.py`、`test_indexing_service.py`、`test_api.py` |
 | FR-04～FR-05 | `app/retrieval/`、`app/qa/`、`app/application.py` | `tests/test_application.py`、`test_workflow.py`、`test_retrieval_evaluation.py`、`test_answer_evaluation.py` 及检索器测试 |
-| FR-06～FR-08 | `app/memory/`、`app/learning/`、`app/ui/web.py` | `tests/test_memory.py`、`test_learning_support.py`、`test_web.py` |
-| FR-09～FR-11 | `app/learning/service.py`、`app/memory/store.py`、`app/ui/web.py` | `tests/test_memory.py`、`test_learning_support.py`、`test_web.py` |
+| FR-06～FR-08 | `app/memory/`、`app/learning/`、`frontend/src/和 app/api/` | `tests/test_memory.py`、`test_learning_support.py`、`test_api.py` |
+| FR-09～FR-11 | `app/learning/service.py`、`app/memory/store.py`、`frontend/src/和 app/api/` | `tests/test_memory.py`、`test_learning_support.py`、`test_api.py` |
 
 用户已完成相关离线和真实页面验收；具体检索题集、数字与剩余风险以交接文档为准。后续改需求时，应同步更新本文件的 FR/NFR、[接口文档](INTERFACES.md) 中受影响的契约及对应测试。
+
+

@@ -205,6 +205,22 @@ class ChromaVectorRetriever:
             source_paths=tuple(sorted(source_paths)),
         )
 
+    def source_referenced_elsewhere(self, source_path: Path) -> bool:
+        """检查其他集合是否仍保存相同的来源路径。"""
+        client = chromadb.PersistentClient(path=str(Path(self.persist_directory)))
+        expected = source_path.resolve()
+        for item in client.list_collections():
+            name = item if isinstance(item, str) else item.name
+            if name == self.collection_name:
+                continue
+            collection = client.get_collection(name=name)
+            result = collection.get(include=['metadatas'])
+            for metadata in result.get('metadatas') or []:
+                candidate = metadata.get('source_path') if isinstance(metadata, dict) else None
+                if isinstance(candidate, str) and candidate and Path(candidate).resolve() == expected:
+                    return True
+        return False
+
     def as_retriever(self, k: int = 5) -> VectorStoreRetriever:
         """提供 LangChain 标准 Retriever，供需要其接口的调用方使用。"""
         return self.vector_store.as_retriever(search_kwargs={"k": k})
